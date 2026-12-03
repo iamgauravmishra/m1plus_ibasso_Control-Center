@@ -34,6 +34,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _shanlingApplyTimer = new() { Interval = TimeSpan.FromMilliseconds(25) };
     private readonly DispatcherTimer _deviceDetectTimer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
     private bool _dc07Present;
+    private bool _detectingDc07;
     private bool _shanlingConnected;
     private bool _autoConnecting;
     private DateTime _lastShanlingProbeUtc = DateTime.MinValue;
@@ -67,7 +68,16 @@ public partial class MainWindow : Window
         };
 
         VolumeSlider.ValueChanged += (_, _) => { VolumeValue.Text = $"{(int)VolumeSlider.Value} / 100"; if (!_updatingUi && _loadedState) { _dc07VolumeTimer.Stop(); _dc07VolumeTimer.Start(); } };
-        BalanceSlider.ValueChanged += (_, _) => { BalanceValue.Text = $"{(int)BalanceSlider.Value} / 20"; ScheduleDc07Apply(); };
+        BalanceSlider.ValueChanged += (_, _) =>
+        {
+            int balance = (int)BalanceSlider.Value;
+            BalanceValue.Text = $"{balance} / 20";
+            if (!_loadedState || _updatingUi) return;
+
+            _settings = _settings with { Dc07Balance = balance };
+            _settings.Save();
+            ScheduleDc07Apply();
+        };
         FilterCombo.SelectionChanged += (_, _) => ScheduleDc07Apply();
         GainCombo.SelectionChanged += (_, _) => ScheduleDc07Apply();
         TimeoutCombo.SelectionChanged += (_, _) => ScheduleDc07Apply();
@@ -128,10 +138,12 @@ public partial class MainWindow : Window
     private void SaveSettingsFromUi()
     {
         if (_loadingSettings) return;
-        _settings = new AppSettings(
-            RunAtStartupCheck.IsChecked == true,
-            MinimizeToTrayCheck.IsChecked == true,
-            ShowOnDeviceCheck.IsChecked == true);
+        _settings = _settings with
+        {
+            RunAtStartup = RunAtStartupCheck.IsChecked == true,
+            MinimizeToTray = MinimizeToTrayCheck.IsChecked == true,
+            ShowOnDeviceDetected = ShowOnDeviceCheck.IsChecked == true
+        };
         _settings.Save();
         UpdateStartupRegistration(_settings.RunAtStartup);
         if (!_settings.MinimizeToTray) _trayIcon.Visible = false;
@@ -392,25 +404,36 @@ public partial class MainWindow : Window
 
     private async Task DetectDc07Async()
     {
-        bool present = await Task.Run(() => DeviceList.Local.GetHidDevices(0x2FC6, 0xF0B7).Any());
-        if (present && !_dc07Present)
+        if (_detectingDc07) return;
+        _detectingDc07 = true;
+        try
         {
-            try
+            bool present = await Task.Run(() => DeviceList.Local.GetHidDevices(0x2FC6, 0xF0B7).Any());
+            if (present && !_dc07Present)
             {
                 StatusText.Text = "DC07 Pro detected · reading settings…";
-                var state = await Task.Run(() => _controller.ReadState());
-                ShowState(state); SetConnected(true);
+                int? savedBalance = _settings.Dc07Balance;
+                var state = await Task.Run(() => _controller.ReadState(savedBalance));
+                ShowState(state);
+                _dc07Present = true;
+                SetConnected(true);
                 ShowWhenDeviceAppears();
                 StatusText.Text = "DC07 Pro detected automatically · live control ready";
             }
-            catch (Exception ex) { _dc07Present = false; StatusText.Text = $"DC07 detected, retrying connection: {ex.Message}"; }
+            else if (!present && _dc07Present)
+            {
+                _dc07Present = false;
+                _loadedState = false;
+                _dc07ApplyTimer.Stop();
+                SetConnected(false);
+                StatusText.Text = "DC07 Pro disconnected · waiting for device";
+            }
         }
-        else if (!present && _dc07Present)
+        catch (Exception ex)
         {
-            _loadedState = false; SetConnected(false);
-            StatusText.Text = "DC07 Pro disconnected · waiting for device";
+            StatusText.Text = $"DC07 detected, retrying connection: {ex.Message}";
         }
-        _dc07Present = present;
+        finally { _detectingDc07 = false; }
     }
 
     private void ShowShanlingState(ShanlingState state)
@@ -430,8 +453,9 @@ public partial class MainWindow : Window
         HpFilterCheck.IsChecked = state.HpFilter == 1;
         FirmwareText.Text = state.Firmware ?? "Not reported";
         SpdifCheck.IsChecked = state.Spdif == 1;
-        BalanceSlider.Value = state.Balance;
-        BalanceValue.Text = $"{state.Balance} / 20";
+        int balance = _settings.Dc07Balance is >= 0 and <= 20 ? _settings.Dc07Balance.Value : state.Balance;
+        BalanceSlider.Value = balance;
+        BalanceValue.Text = $"{balance} / 20";
         GainCombo.SelectedIndex = state.Gain is >= 0 and <= 2 ? state.Gain : 1;
         RotationCheck.IsChecked = state.Rotation == 1;
         HardwareKeysCheck.IsChecked = state.HardwareKeys == 1;
@@ -471,7 +495,7 @@ public partial class MainWindow : Window
 }
 
 
-internal sealed record AppSettings(bool RunAtStartup, bool MinimizeToTray, bool ShowOnDeviceDetected)
+internal sealed record AppSettings(bool RunAtStartup, bool MinimizeToTray, bool ShowOnDeviceDetected, int? Dc07Balance = null)
 {
     private static string SettingsPath => IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DAC Control Center", "settings.json");
     public static AppSettings Load()
@@ -816,11 +840,18 @@ internal sealed class Dc07Controller
     private const int Vid = 0x2FC6;
     private const int Pid = 0xF0B7;
 
-    public Dc07State ReadState()
+    public Dc07State ReadState(int? savedBalance = null)
     {
         var connection = Open();
         using var stream = connection.Stream;
-        return ReadAll(connection.Device, stream);
+        var current = ReadAll(connection.Device, stream);
+        // With no saved preference, recover a full-left startup value to center.
+        int balance = savedBalance is >= 0 and <= 20
+            ? savedBalance.Value
+            : current.Balance == 0 ? 10 : current.Balance;
+        if (balance == current.Balance) return current;
+
+        return WriteAudio(connection.Device, stream, current.Spdif, balance, current.Gain);
     }
 
     public Dc07State ApplySettings(int volume, int filter, int hp, int spdif, int balance, int gain,
@@ -900,9 +931,14 @@ internal sealed class Dc07Controller
         var connection = Open();
         using var stream = connection.Stream;
         _ = ReadAll(connection.Device, stream);
-        Write(connection.Device, stream, [25, 48, 207, 0, (byte)spdif, (byte)balance, (byte)gain, 0]);
+        return WriteAudio(connection.Device, stream, spdif, balance, gain);
+    }
+
+    private static Dc07State WriteAudio(HidDevice device, HidStream stream, int spdif, int balance, int gain)
+    {
+        Write(device, stream, [25, 48, 207, 0, (byte)spdif, (byte)balance, (byte)gain, 0]);
         Thread.Sleep(250);
-        var after = ReadAll(connection.Device, stream);
+        var after = ReadAll(device, stream);
         if (after.Spdif != spdif || after.Balance != balance || after.Gain != gain)
             throw new InvalidOperationException($"Audio readback mismatch. Expected S/PDIF={spdif}, balance={balance}, gain={gain}; received S/PDIF={after.Spdif}, balance={after.Balance}, gain={after.Gain}.");
         return after;
