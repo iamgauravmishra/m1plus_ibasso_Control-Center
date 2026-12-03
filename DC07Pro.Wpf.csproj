@@ -8,7 +8,7 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <AssemblyName>DAC Control Center</AssemblyName>
-    <Version>9.8.0-rc.2</Version>
+    <Version>9.8.0-rc.3</Version>
     <ApplicationIcon>Assets\DAC-Control-Center.ico</ApplicationIcon>
     <RootNamespace>DC07Pro.Wpf</RootNamespace>
   </PropertyGroup>

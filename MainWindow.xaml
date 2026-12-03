@@ -1,6 +1,7 @@
 <Window x:Class="DC07Pro.Wpf.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:DC07Pro.Wpf"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="DAC Control Center" Width="880" Height="800" MinWidth="660" MinHeight="460"
         WindowStyle="None" ResizeMode="CanResize" WindowStartupLocation="CenterScreen"
@@ -42,7 +43,7 @@
 
     <TabControl Grid.Row="1" Margin="24,16,24,0">
       <TabItem Header="iBasso DC07 Pro">
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+        <local:SmoothScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                       PanningMode="VerticalOnly">
           <StackPanel Margin="0,10,8,0" MaxWidth="920">
             <Grid Margin="0,0,0,14">
@@ -175,11 +176,11 @@
               </Expander>
             </StackPanel>
           </StackPanel>
-        </ScrollViewer>
+        </local:SmoothScrollViewer>
       </TabItem>
 
       <TabItem Header="Shanling M1 Plus">
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+        <local:SmoothScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
           <StackPanel Margin="0,10,8,0" MaxWidth="920">
             <TextBlock Text="Shanling M1 Plus" FontSize="23" FontWeight="SemiBold"/>
             <TextBlock x:Name="ShanlingStatusText" Text="Waiting for USB audio and SyncLink"
@@ -215,11 +216,11 @@
               </StackPanel>
             </Border>
           </StackPanel>
-        </ScrollViewer>
+        </local:SmoothScrollViewer>
       </TabItem>
 
       <TabItem Header="Settings">
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+        <local:SmoothScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
           <StackPanel Margin="0,10,8,0" MaxWidth="920">
             <TextBlock Text="Settings" FontSize="23" FontWeight="SemiBold" Margin="0,0,0,14"/>
             <Border Style="{StaticResource Card}">
@@ -238,7 +239,7 @@
               </StackPanel>
             </Border>
           </StackPanel>
-        </ScrollViewer>
+        </local:SmoothScrollViewer>
       </TabItem>
     </TabControl>
 

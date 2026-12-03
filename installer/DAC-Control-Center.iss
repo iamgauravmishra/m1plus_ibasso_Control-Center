@@ -1,5 +1,5 @@
 #define MyAppName "DAC Control Center"
-#define MyAppVersion "9.8.0-rc.2"
+#define MyAppVersion "9.8.0-rc.3"
 #define MyAppPublisher "DAC Control Center"
 #define MyAppExeName "DAC Control Center.exe"
 
