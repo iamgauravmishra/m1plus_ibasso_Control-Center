@@ -72,6 +72,8 @@ public partial class MainWindow : Window
         ShowOnDeviceCheck.Unchecked += (_, _) => SaveSettingsFromUi();
         StateChanged += (_, _) =>
         {
+            MaximizeWindowButton.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
+            MaximizeWindowButton.ToolTip = WindowState == WindowState.Maximized ? "Restore" : "Maximize";
             if (WindowState == WindowState.Minimized && MinimizeToTrayCheck.IsChecked == true)
                 HideToTray();
         };
@@ -181,7 +183,7 @@ public partial class MainWindow : Window
 
     private void InitializeTrayIcon()
     {
-        var menu = new Forms.ContextMenuStrip();
+        var menu = new Forms.ContextMenuStrip { Renderer = new TrayMenuRenderer() };
         menu.Items.Add("Open DAC Control Center", null, (_, _) => RestoreFromTray());
         AddTrayVolume(menu, "iBasso DC07 Pro", VolumeSlider);
         AddTrayVolume(menu, "Shanling M1 Plus", ShanlingVolumeSlider);
@@ -227,7 +229,7 @@ public partial class MainWindow : Window
         string sh = !_shanlingConnected ? "Unavailable" : _shanlingLineOut ? "Line Out" : "Connected";
         try
         {
-            System.Windows.Clipboard.SetText($"DAC Control Center {version}\nDC07 Pro: {ConnectionText.Text}; FPGA: {FirmwareText.Text}\nM1 Plus: {sh}\nLast app status: {StatusText.Text}");
+            System.Windows.Clipboard.SetText($"DAC Control Center {version}\nDC07 Pro: {ConnectionText.Text}; {FirmwareText.Text}\nM1 Plus: {sh}\nLast app status: {StatusText.Text}");
         }
         catch (ExternalException) { StatusText.Text = "Clipboard unavailable. Try again."; }
     }
@@ -716,35 +718,19 @@ public partial class MainWindow : Window
         _updatingUi = false;
     }
 
-    private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ClickCount == 2)
-        {
-            ToggleWindowState();
-            return;
-        }
-        if (e.ButtonState == MouseButtonState.Pressed)
-            DragMove();
-    }
-
     private void MinimizeWindow_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
 
-    private void MaximizeWindow_Click(object sender, RoutedEventArgs e) => ToggleWindowState();
+    private void MaximizeWindow_Click(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
 
     private void CloseWindow_Click(object sender, RoutedEventArgs e) => Close();
-
-    private void ToggleWindowState()
-    {
-        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-        MaximizeWindowButton.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
-    }
 
     private void SetConnected(bool connected)
     {
         Dc07Controls.IsEnabled = connected && !_applyingProfile;
         if (!connected) FirmwareText.Text = "FPGA —";
-        ConnectionDot.Fill = connected ? MediaBrushes.SeaGreen : MediaBrushes.Gray;
-        ConnectionText.Text = connected ? "DC07 Pro · Connected" : "DC07 Pro · Disconnected";
+        ConnectionDot.Fill = (System.Windows.Media.Brush)FindResource(connected ? "Accent" : "Muted");
+        ConnectionText.Text = connected ? "Connected" : "Disconnected";
     }
 
 }
@@ -1373,22 +1359,64 @@ internal sealed class LowLevelKeyboardHook : IDisposable
 }
 
 
+internal sealed class TrayMenuRenderer : Forms.ToolStripProfessionalRenderer
+{
+    private static readonly Drawing.Color Text = Drawing.Color.FromArgb(238, 243, 244);
+    private static readonly Drawing.Color Muted = Drawing.Color.FromArgb(171, 185, 193);
+
+    public TrayMenuRenderer() : base(new TrayColors()) { RoundedEdges = false; }
+
+    protected override void OnRenderItemText(Forms.ToolStripItemTextRenderEventArgs e)
+    {
+        e.TextColor = e.Item.Enabled ? Text : Muted;
+        base.OnRenderItemText(e);
+    }
+
+    protected override void OnRenderArrow(Forms.ToolStripArrowRenderEventArgs e)
+    {
+        e.ArrowColor = Text;
+        base.OnRenderArrow(e);
+    }
+
+    private sealed class TrayColors : Forms.ProfessionalColorTable
+    {
+        private static readonly Drawing.Color Panel = Drawing.Color.FromArgb(25, 30, 35);
+        private static readonly Drawing.Color Stroke = Drawing.Color.FromArgb(55, 67, 75);
+        private static readonly Drawing.Color Hover = Drawing.Color.FromArgb(41, 54, 62);
+
+        public override Drawing.Color ToolStripDropDownBackground => Panel;
+        public override Drawing.Color ImageMarginGradientBegin => Panel;
+        public override Drawing.Color ImageMarginGradientMiddle => Panel;
+        public override Drawing.Color ImageMarginGradientEnd => Panel;
+        public override Drawing.Color MenuBorder => Stroke;
+        public override Drawing.Color MenuItemBorder => Hover;
+        public override Drawing.Color MenuItemSelected => Hover;
+        public override Drawing.Color MenuItemSelectedGradientBegin => Hover;
+        public override Drawing.Color MenuItemSelectedGradientEnd => Hover;
+        public override Drawing.Color MenuItemPressedGradientBegin => Hover;
+        public override Drawing.Color MenuItemPressedGradientMiddle => Hover;
+        public override Drawing.Color MenuItemPressedGradientEnd => Hover;
+        public override Drawing.Color SeparatorDark => Stroke;
+        public override Drawing.Color SeparatorLight => Stroke;
+    }
+}
+
 internal sealed class VolumeOsdWindow : Window
 {
-    private readonly TextBlock _device = new() { FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(MediaColor.FromRgb(220, 232, 248)) };
+    private readonly TextBlock _device = new() { FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(MediaColor.FromRgb(238, 243, 244)) };
     private readonly TextBlock _value = new() { FontSize = 34, FontWeight = FontWeights.Bold, Foreground = MediaBrushes.White };
-    private readonly TextBlock _direction = new() { FontSize = 12, Foreground = new SolidColorBrush(MediaColor.FromRgb(141, 232, 255)), VerticalAlignment = VerticalAlignment.Center };
-    private readonly Border _fill = new() { Height = 7, CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(MediaColor.FromRgb(141, 232, 255)), HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
+    private readonly TextBlock _direction = new() { FontSize = 12, Foreground = new SolidColorBrush(MediaColor.FromRgb(145, 223, 208)), VerticalAlignment = VerticalAlignment.Center };
+    private readonly Border _fill = new() { Height = 7, CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(MediaColor.FromRgb(145, 223, 208)), HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
     private readonly DispatcherTimer _hide = new() { Interval = TimeSpan.FromMilliseconds(1250) };
     public VolumeOsdWindow()
     {
         Width = 310; Height = 126; WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = MediaBrushes.Transparent;
         ShowInTaskbar = false; Topmost = true; ShowActivated = false; ResizeMode = ResizeMode.NoResize;
-        var panel = new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(MediaColor.FromArgb(150, 130, 170, 210)), Background = new SolidColorBrush(MediaColor.FromArgb(238, 24, 38, 58)), Padding = new Thickness(18) };
+        var panel = new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(MediaColor.FromRgb(55, 67, 75)), Background = new SolidColorBrush(MediaColor.FromArgb(248, 25, 30, 35)), Padding = new Thickness(18) };
         var stack = new StackPanel();
-        var head = new DockPanel(); DockPanel.SetDock(_direction, Dock.Right); head.Children.Add(_direction); head.Children.Add(new TextBlock { Text = "VOLUME", FontSize = 11, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(MediaColor.FromRgb(141, 232, 255)) });
+        var head = new DockPanel(); DockPanel.SetDock(_direction, Dock.Right); head.Children.Add(_direction); head.Children.Add(new TextBlock { Text = "VOLUME", FontSize = 11, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(MediaColor.FromRgb(145, 223, 208)) });
         stack.Children.Add(head); stack.Children.Add(_device); stack.Children.Add(_value);
-        var track = new Border { Height = 7, Background = new SolidColorBrush(MediaColor.FromRgb(57, 75, 99)), CornerRadius = new CornerRadius(4), Child = _fill, Margin = new Thickness(0, 5, 0, 0) }; stack.Children.Add(track); panel.Child = stack; Content = panel;
+        var track = new Border { Height = 7, Background = new SolidColorBrush(MediaColor.FromRgb(55, 67, 75)), CornerRadius = new CornerRadius(4), Child = _fill, Margin = new Thickness(0, 5, 0, 0) }; stack.Children.Add(track); panel.Child = stack; Content = panel;
         _hide.Tick += (_, _) => { _hide.Stop(); Hide(); };
     }
     public void Show(string device, int value, int max, bool up)
