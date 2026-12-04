@@ -15,6 +15,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using System.Runtime.InteropServices;
@@ -32,16 +33,25 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _dc07ApplyTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly DispatcherTimer _dc07VolumeTimer = new() { Interval = TimeSpan.FromMilliseconds(12) };
     private readonly DispatcherTimer _shanlingApplyTimer = new() { Interval = TimeSpan.FromMilliseconds(25) };
-    private readonly DispatcherTimer _deviceDetectTimer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
+    private readonly DispatcherTimer _deviceDetectTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private bool _dc07Present;
+    private bool _detectingDc07;
     private bool _shanlingConnected;
     private bool _autoConnecting;
     private DateTime _lastShanlingProbeUtc = DateTime.MinValue;
     private LowLevelKeyboardHook? _keyboardHook;
-    private int _knobBusy;
+    private bool _shanlingLineOut;
+    private string? _shanlingHost;
+    private int _dc07SettingsRevision;
+    private int _shanlingVolumeRevision;
+    private bool _closing;
+    private bool _applyingProfile;
+    private DateTime _lastDc07VolumeReadUtc = DateTime.MinValue;
+    private HwndSource? _windowSource;
+    private readonly DispatcherTimer _deviceChangeTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private readonly VolumeOsdWindow _volumeOsd = new();
-    private readonly SemaphoreSlim _dc07ApplyLock = new(1, 1);
-    private readonly SemaphoreSlim _dc07VolumeLock = new(1, 1);
+    private readonly SemaphoreSlim _dc07IoLock = new(1, 1);
     private readonly SemaphoreSlim _shanlingApplyLock = new(1, 1);
     private readonly Forms.NotifyIcon _trayIcon = new();
     private AppSettings _settings = AppSettings.Load();
@@ -62,12 +72,27 @@ public partial class MainWindow : Window
         ShowOnDeviceCheck.Unchecked += (_, _) => SaveSettingsFromUi();
         StateChanged += (_, _) =>
         {
+            MaximizeWindowButton.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
+            MaximizeWindowButton.ToolTip = WindowState == WindowState.Maximized ? "Restore" : "Maximize";
             if (WindowState == WindowState.Minimized && MinimizeToTrayCheck.IsChecked == true)
                 HideToTray();
         };
 
-        VolumeSlider.ValueChanged += (_, _) => { VolumeValue.Text = $"{(int)VolumeSlider.Value} / 100"; if (!_updatingUi && _loadedState) { _dc07VolumeTimer.Stop(); _dc07VolumeTimer.Start(); } };
-        BalanceSlider.ValueChanged += (_, _) => { BalanceValue.Text = $"{(int)BalanceSlider.Value} / 20"; ScheduleDc07Apply(); };
+        VolumeSlider.ValueChanged += (_, _) =>
+        {
+            VolumeValue.Text = FormatDc07Volume((int)VolumeSlider.Value);
+            if (!_updatingUi && _loadedState && !_dc07VolumeTimer.IsEnabled) _dc07VolumeTimer.Start();
+        };
+        BalanceSlider.ValueChanged += (_, _) =>
+        {
+            int balance = (int)BalanceSlider.Value;
+            BalanceValue.Text = FormatBalance(balance);
+            if (!_loadedState || _updatingUi) return;
+
+            _settings = _settings with { Dc07Balance = balance };
+            QueueSettingsSave();
+            ScheduleDc07Apply();
+        };
         FilterCombo.SelectionChanged += (_, _) => ScheduleDc07Apply();
         GainCombo.SelectionChanged += (_, _) => ScheduleDc07Apply();
         TimeoutCombo.SelectionChanged += (_, _) => ScheduleDc07Apply();
@@ -83,30 +108,99 @@ public partial class MainWindow : Window
         ShanlingVolumeSlider.ValueChanged += (_, _) =>
         {
             ShanlingVolumeValue.Text = $"{(int)ShanlingVolumeSlider.Value}";
-            if (!_updatingUi) { _shanlingApplyTimer.Stop(); _shanlingApplyTimer.Start(); }
+            if (!_updatingUi && _shanlingConnected && !_shanlingLineOut)
+            {
+                _shanlingVolumeRevision++;
+                if (!_shanlingApplyTimer.IsEnabled) _shanlingApplyTimer.Start();
+            }
         };
+        _saveTimer.Tick += (_, _) => SaveSettings();
         _dc07ApplyTimer.Tick += async (_, _) => { _dc07ApplyTimer.Stop(); await ApplyDc07ChangesAsync(); };
         _dc07VolumeTimer.Tick += async (_, _) => { _dc07VolumeTimer.Stop(); await ApplyDc07VolumeFastAsync(); };
         _shanlingApplyTimer.Tick += async (_, _) => { _shanlingApplyTimer.Stop(); await ApplyShanlingVolumeAsync(); };
-        _deviceDetectTimer.Tick += async (_, _) => { await DetectDc07Async(); await DetectShanlingAsync(); };
+        _deviceDetectTimer.Tick += async (_, _) => await DetectDevicesAsync();
+        _deviceChangeTimer.Tick += async (_, _) =>
+        {
+            _deviceChangeTimer.Stop();
+            await DetectDevicesAsync(forceProbe: true);
+        };
+        SourceInitialized += (_, _) =>
+        {
+            _windowSource = PresentationSource.FromVisual(this) as HwndSource;
+            _windowSource?.AddHook(OnDeviceMessage);
+        };
         Loaded += async (_, _) =>
         {
-            _keyboardHook = new LowLevelKeyboardHook(HandleVolumeKey);
+            try { _keyboardHook = new LowLevelKeyboardHook(HandleVolumeKey); }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                StatusText.Text = $"Volume key control unavailable: {ex.Message}";
+            }
             if (_launchBackground && MinimizeToTrayCheck.IsChecked == true)
                 HideToTray();
             _deviceDetectTimer.Start();
-            await DetectDc07Async();
-            await DetectShanlingAsync(forceProbe: true);
+            await DetectDevicesAsync(forceProbe: true);
         };
-        ShanlingIpText.LostFocus += async (_, _) => await DetectShanlingAsync(forceProbe: true);
+        ShanlingIpText.TextChanged += (_, _) =>
+        {
+            if (_shanlingConnected && ShanlingIpText.Text.Trim() != _shanlingHost)
+                SetShanlingDisconnected("Connect to confirm the new IP address");
+        };
         Closing += MainWindow_Closing;
-        Closed += (_, _) => { _deviceDetectTimer.Stop(); _dc07VolumeTimer.Stop(); _keyboardHook?.Dispose(); _volumeOsd.Close(); ShanlingClient.Disconnect(); _trayIcon.Visible = false; _trayIcon.Dispose(); };
+        Closed += (_, _) =>
+        {
+            _closing = true;
+            if (_saveTimer.IsEnabled) SaveSettings();
+            _windowSource?.RemoveHook(OnDeviceMessage);
+            _deviceChangeTimer.Stop();
+            _deviceDetectTimer.Stop();
+            _dc07ApplyTimer.Stop();
+            _dc07VolumeTimer.Stop();
+            _shanlingApplyTimer.Stop();
+            _keyboardHook?.Dispose();
+            _volumeOsd.Close();
+            _ = Task.Run(ShanlingClient.Disconnect);
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+        };
     }
+
+    private IntPtr OnDeviceMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int deviceChange = 0x0219;
+        const int powerBroadcast = 0x0218;
+        const int resumeAutomatic = 0x0012;
+        if (message == deviceChange || (message == powerBroadcast && wParam.ToInt32() == resumeAutomatic))
+        {
+            _deviceChangeTimer.Stop();
+            _deviceChangeTimer.Start();
+        }
+        return IntPtr.Zero;
+    }
+
+    private Task DetectDevicesAsync(bool forceProbe = false) =>
+        Task.WhenAll(DetectDc07Async(), DetectShanlingAsync(forceProbe));
 
     private void InitializeTrayIcon()
     {
-        var menu = new Forms.ContextMenuStrip();
+        var menu = new Forms.ContextMenuStrip { Renderer = new TrayMenuRenderer() };
         menu.Items.Add("Open DAC Control Center", null, (_, _) => RestoreFromTray());
+        AddTrayVolume(menu, "iBasso DC07 Pro", VolumeSlider);
+        AddTrayVolume(menu, "Shanling M1 Plus", ShanlingVolumeSlider);
+        var target = new Forms.ToolStripMenuItem("Volume keys");
+        foreach (var choice in new[] { ("Automatic", "auto"), ("iBasso DC07 Pro", "dc07"), ("Shanling M1 Plus", "shanling"), ("Windows volume", "windows") })
+        {
+            var item = new Forms.ToolStripMenuItem(choice.Item1);
+            item.Click += (_, _) =>
+            {
+                _settings = _settings with { VolumeKeyTarget = choice.Item2 };
+                SaveSettings();
+            };
+            target.DropDownOpening += (_, _) => item.Checked = (_settings.VolumeKeyTarget ?? "auto") == choice.Item2;
+            target.DropDownItems.Add(item);
+        }
+        menu.Items.Add(target);
+        menu.Items.Add("Copy diagnostics", null, (_, _) => CopyDiagnostics());
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => { _allowClose = true; Close(); });
         _trayIcon.Text = "DAC Control Center";
@@ -116,11 +210,38 @@ public partial class MainWindow : Window
         _trayIcon.Visible = false;
     }
 
+    private static void AddTrayVolume(Forms.ContextMenuStrip menu, string name, Slider slider)
+    {
+        var item = new Forms.ToolStripMenuItem();
+        item.DropDownItems.Add("Volume up", null, (_, _) => AdjustVolume(slider, 1));
+        item.DropDownItems.Add("Volume down", null, (_, _) => AdjustVolume(slider, -1));
+        menu.Opening += (_, _) =>
+        {
+            item.Enabled = slider.IsEnabled;
+            item.Text = slider.IsEnabled ? $"{name} · {(int)slider.Value}/{(int)slider.Maximum}" : $"{name} · Unavailable";
+        };
+        menu.Items.Add(item);
+    }
+
+    private void CopyDiagnostics()
+    {
+        string version = typeof(MainWindow).Assembly.GetName().Version?.ToString() ?? "Unknown";
+        string sh = !_shanlingConnected ? "Unavailable" : _shanlingLineOut ? "Line Out" : "Connected";
+        try
+        {
+            System.Windows.Clipboard.SetText($"DAC Control Center {version}\nDC07 Pro: {ConnectionText.Text}; {FirmwareText.Text}\nM1 Plus: {sh}\nLast app status: {StatusText.Text}");
+        }
+        catch (ExternalException) { StatusText.Text = "Clipboard unavailable. Try again."; }
+    }
+
     private void LoadSettingsIntoUi()
     {
         RunAtStartupCheck.IsChecked = _settings.RunAtStartup;
         MinimizeToTrayCheck.IsChecked = _settings.MinimizeToTray;
         ShowOnDeviceCheck.IsChecked = _settings.ShowOnDeviceDetected;
+        ShanlingIpText.Text = _settings.ShanlingHost ?? "";
+        VolumeSlider.Maximum = _settings.Dc07VolumeLimit is >= 1 and <= 100 ? _settings.Dc07VolumeLimit.Value : 100;
+        ProfileList.ItemsSource = _settings.Dc07Profiles ?? [];
         _loadingSettings = false;
         UpdateStartupRegistration(_settings.RunAtStartup);
     }
@@ -128,13 +249,49 @@ public partial class MainWindow : Window
     private void SaveSettingsFromUi()
     {
         if (_loadingSettings) return;
-        _settings = new AppSettings(
-            RunAtStartupCheck.IsChecked == true,
-            MinimizeToTrayCheck.IsChecked == true,
-            ShowOnDeviceCheck.IsChecked == true);
-        _settings.Save();
+        _settings = _settings with
+        {
+            RunAtStartup = RunAtStartupCheck.IsChecked == true,
+            MinimizeToTray = MinimizeToTrayCheck.IsChecked == true,
+            ShowOnDeviceDetected = ShowOnDeviceCheck.IsChecked == true
+        };
+        SaveSettings();
         UpdateStartupRegistration(_settings.RunAtStartup);
         if (!_settings.MinimizeToTray) _trayIcon.Visible = false;
+    }
+
+    private void QueueSettingsSave()
+    {
+        _saveTimer.Stop();
+        _saveTimer.Start();
+    }
+
+    private void SaveSettings()
+    {
+        _saveTimer.Stop();
+        try { _settings.Save(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            StatusText.Text = $"Could not save settings: {ex.Message}";
+        }
+    }
+
+    private async void ConnectShanling_Click(object sender, RoutedEventArgs e) =>
+        await DetectShanlingAsync(forceProbe: true);
+
+    private string FormatDc07Volume(int volume) =>
+        VolumeSlider.Maximum < 100 ? $"{volume} / 100 · app limit {(int)VolumeSlider.Maximum}" : $"{volume} / 100";
+
+    private static string FormatBalance(int balance) => balance switch
+    {
+        < 10 => $"{10 - balance} left",
+        > 10 => $"{balance - 10} right",
+        _ => "Center"
+    };
+
+    private void CenterBalance_Click(object sender, RoutedEventArgs e)
+    {
+        BalanceSlider.Value = 10;
     }
 
     private static void UpdateStartupRegistration(bool enabled)
@@ -186,56 +343,114 @@ public partial class MainWindow : Window
         }
     }
 
-    // Return true only when exactly one DAC is connected. In that case the app
-    // owns the key and shows the DAC's raw hardware step in its own OSD.
-    // With both/neither connected, let Windows handle the key and native flyout.
+    private void SaveProfile_Click(object sender, RoutedEventArgs e)
+    {
+        string name = ProfileName.Text.Trim();
+        int? limit = null;
+        if (ProfileLimit.Text.Trim().Length > 0)
+        {
+            if (!int.TryParse(ProfileLimit.Text, out int value) || value is < 1 or > 100)
+            {
+                StatusText.Text = "Enter a profile volume limit from 1 to 100, or leave it blank.";
+                return;
+            }
+            limit = value;
+        }
+        if (name.Length == 0)
+        {
+            StatusText.Text = "Enter a name for the headphone profile.";
+            return;
+        }
+        if (!_dc07Present || _applyingProfile || FilterCombo.SelectedIndex < 0 || GainCombo.SelectedIndex < 0) return;
+        var profile = new HeadphoneProfile(name, FilterCombo.SelectedIndex, HpFilterCheck.IsChecked == true,
+            GainCombo.SelectedIndex, (int)BalanceSlider.Value, limit);
+        var profiles = (_settings.Dc07Profiles ?? []).Where(p => !string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase))
+            .Append(profile).OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        _settings = _settings with { Dc07Profiles = profiles };
+        ProfileList.ItemsSource = profiles;
+        ProfileList.SelectedItem = profile;
+        StatusText.Text = $"Saved headphone profile · {name}";
+        SaveSettings();
+    }
+
+    private void DeleteProfile_Click(object sender, RoutedEventArgs e)
+    {
+        if (ProfileList.SelectedItem is not HeadphoneProfile profile) return;
+        var profiles = (_settings.Dc07Profiles ?? []).Where(p => p != profile).ToArray();
+        _settings = _settings with { Dc07Profiles = profiles };
+        ProfileList.ItemsSource = profiles;
+        SaveSettings();
+    }
+
+    private async void ApplyProfile_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_dc07Present || _applyingProfile || ProfileList.SelectedItem is not HeadphoneProfile profile) return;
+        if (_dc07ApplyTimer.IsEnabled || _dc07IoLock.CurrentCount == 0)
+        {
+            StatusText.Text = "Wait for the current DAC adjustment to finish, then apply the profile.";
+            return;
+        }
+        _applyingProfile = true;
+        Dc07Controls.IsEnabled = false;
+        _dc07VolumeTimer.Stop();
+        _dc07SettingsRevision++;
+        int revision = _dc07SettingsRevision;
+        await _dc07IoLock.WaitAsync();
+        try
+        {
+            StatusText.Text = $"Applying headphone profile · {profile.Name}";
+            var state = await Task.Run(() => _controller.ApplyProfile(profile));
+            if (_closing || !_dc07Present || revision != _dc07SettingsRevision) return;
+            _settings = _settings with { Dc07Balance = profile.Balance, Dc07VolumeLimit = profile.VolumeLimit };
+            _updatingUi = true;
+            try { VolumeSlider.Maximum = profile.VolumeLimit ?? 100; }
+            finally { _updatingUi = false; }
+            ShowState(state);
+            StatusText.Text = $"Headphone profile applied · {profile.Name}";
+            SaveSettings();
+        }
+        catch (Exception ex)
+        {
+            _dc07Present = false;
+            _loadedState = false;
+            SetConnected(false);
+            StatusText.Text = $"Profile could not be applied: {ex.Message}. Reconnecting to read the DAC state.";
+        }
+        finally
+        {
+            _dc07IoLock.Release();
+            _applyingProfile = false;
+            Dc07Controls.IsEnabled = _dc07Present;
+        }
+    }
+
+    private static void AdjustVolume(Slider slider, int delta)
+    {
+        if (slider.IsEnabled) slider.Value = Math.Clamp(slider.Value + delta, slider.Minimum, slider.Maximum);
+    }
+
     private bool HandleVolumeKey(bool up, bool alt)
     {
-        bool dc = DeviceList.Local.GetHidDevices(0x2FC6, 0xF0B7).Any();
-        bool sh = _shanlingConnected;
+        bool dc = _dc07Present && VolumeSlider.IsEnabled;
+        bool sh = _shanlingConnected && ShanlingVolumeSlider.IsEnabled;
+        string? target = _settings.VolumeKeyTarget;
+        if (_closing || target == "windows") return false;
+        if (target == "dc07") sh = false;
+        if (target == "shanling") dc = false;
         if (!(dc ^ sh)) return false;
 
+        var slider = dc ? VolumeSlider : ShanlingVolumeSlider;
         int step = alt ? 5 : 1;
-        if (Interlocked.Exchange(ref _knobBusy, 1) != 0) return true;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                if (dc)
-                {
-                    int current = (int)await Dispatcher.InvokeAsync(() => VolumeSlider.Value);
-                    int next = Math.Clamp(current + (up ? step : -step), 0, 100);
-                    _controller.SetVolumeFast(next);
-                    await Dispatcher.InvokeAsync(() =>
-                    {
-                        _updatingUi = true; VolumeSlider.Value = next; VolumeValue.Text = $"{next} / 100"; _updatingUi = false;
-                        _volumeOsd.Show("iBasso DC07 Pro", next, 100, up);
-                    });
-                }
-                else
-                {
-                    int max = (int)await Dispatcher.InvokeAsync(() => ShanlingVolumeSlider.Maximum);
-                    int current = (int)await Dispatcher.InvokeAsync(() => ShanlingVolumeSlider.Value);
-                    int next = Math.Clamp(current + (up ? step : -step), 0, max);
-                    string ip = await Dispatcher.InvokeAsync(() => ShanlingIpText.Text.Trim());
-                    ShanlingClient.SetVolumeFast(ip, next);
-                    await Dispatcher.InvokeAsync(() =>
-                    {
-                        _updatingUi = true; ShanlingVolumeSlider.Value = next; ShanlingVolumeValue.Text = $"{next}/{max}"; _updatingUi = false;
-                        _volumeOsd.Show("Shanling M1 Plus", next, max, up);
-                    });
-                }
-            }
-            catch (Exception ex) { await Dispatcher.InvokeAsync(() => StatusText.Text = $"Keyboard volume: {ex.Message}"); }
-            finally { Interlocked.Exchange(ref _knobBusy, 0); }
-        });
-        return true; // suppress native Windows OSD only when a single DAC is targeted
+        AdjustVolume(slider, up ? step : -step);
+        _volumeOsd.Show(dc ? "iBasso DC07 Pro" : "Shanling M1 Plus",
+            (int)slider.Value, (int)slider.Maximum, up);
+        return true;
     }
 
     private async Task ApplyDc07VolumeFastAsync()
     {
-        if (!_loadedState || !_dc07Present) return;
-        if (!await _dc07VolumeLock.WaitAsync(0))
+        if (_closing || !_loadedState || !_dc07Present) return;
+        if (!await _dc07IoLock.WaitAsync(0))
         {
             _dc07VolumeTimer.Stop(); _dc07VolumeTimer.Start();
             return;
@@ -244,16 +459,17 @@ public partial class MainWindow : Window
         try
         {
             await Task.Run(() => _controller.SetVolumeFast(value));
-            StatusText.Text = $"DC07 Pro volume · {value}/100";
+            StatusText.Text = $"DC07 Pro volume · {FormatDc07Volume(value)}";
         }
         catch (Exception ex) { StatusText.Text = $"DC07 volume update failed: {ex.Message}"; }
-        finally { _dc07VolumeLock.Release(); }
+        finally { _dc07IoLock.Release(); }
         if (_dc07VolumeTimer.IsEnabled) { _dc07VolumeTimer.Stop(); _dc07VolumeTimer.Start(); }
     }
 
     private void ScheduleDc07Apply()
     {
         if (!_loadedState || _updatingUi) return;
+        _dc07SettingsRevision++;
         _dc07ApplyTimer.Stop();
         _dc07ApplyTimer.Start();
         StatusText.Text = "Pending changes…";
@@ -261,15 +477,15 @@ public partial class MainWindow : Window
 
     private async Task ApplyDc07ChangesAsync()
     {
-        if (!_loadedState) return;
-        if (!await _dc07ApplyLock.WaitAsync(0))
+        if (_closing || !_loadedState || !_dc07Present) return;
+        if (!await _dc07IoLock.WaitAsync(0))
         {
             _dc07ApplyTimer.Interval = TimeSpan.FromMilliseconds(120);
             _dc07ApplyTimer.Stop(); _dc07ApplyTimer.Start();
             return;
         }
         _dc07ApplyTimer.Interval = TimeSpan.FromMilliseconds(100);
-        int volume = (int)VolumeSlider.Value;
+        int revision = _dc07SettingsRevision;
         int filter = FilterCombo.SelectedIndex;
         int hp = HpFilterCheck.IsChecked == true ? 1 : 0;
         int gain = GainCombo.SelectedIndex is >= 0 and <= 2 ? GainCombo.SelectedIndex : 1;
@@ -281,17 +497,19 @@ public partial class MainWindow : Window
         try
         {
             StatusText.Text = "Applying DC07 changes…";
-            var state = await Task.Run(() => _controller.ApplySettings(volume, filter, hp, spdif, balance, gain, rotation, keys, timeout));
-            ShowState(state);
+            var state = await Task.Run(() => _controller.ApplySettings(filter, hp, spdif, balance, gain, rotation, keys, timeout));
+            if (_closing || !_dc07Present || revision != _dc07SettingsRevision) return;
+            ShowState(state, includeVolume: false);
             StatusText.Text = "DC07 settings synchronized · readback verified";
         }
         catch (Exception ex) { StatusText.Text = $"DC07 update failed: {ex.Message}"; }
-        finally { _dc07ApplyLock.Release(); }
+        finally { _dc07IoLock.Release(); }
         if (_dc07ApplyTimer.IsEnabled) { _dc07ApplyTimer.Stop(); _dc07ApplyTimer.Start(); }
     }
 
     private async Task ApplyShanlingVolumeAsync()
     {
+        if (_closing || !_shanlingConnected || _shanlingLineOut || _shanlingHost is not string ip) return;
         if (!await _shanlingApplyLock.WaitAsync(0))
         {
             _shanlingApplyTimer.Interval = TimeSpan.FromMilliseconds(25);
@@ -299,73 +517,93 @@ public partial class MainWindow : Window
             return;
         }
         _shanlingApplyTimer.Interval = TimeSpan.FromMilliseconds(25);
-        string ip = ShanlingIpText.Text.Trim();
+        int revision = _shanlingVolumeRevision;
         int value = (int)ShanlingVolumeSlider.Value;
         try
         {
             ShanlingStatusText.Text = $"Setting volume to {value}…";
-            await Task.Run(() => ShanlingClient.SetVolumeFast(ip, value));
-            ShanlingVolumeValue.Text = $"{value}/{(int)ShanlingVolumeSlider.Maximum}";
-            ShanlingStatusText.Text = $"Connected · volume {value}";
+            var state = await Task.Run(() => ShanlingClient.SetVolume(ip, value));
+            if (_closing || _shanlingHost != ip || revision != _shanlingVolumeRevision) return;
+            _updatingUi = true;
+            try { ShowShanlingState(state); }
+            finally { _updatingUi = false; }
+            ShanlingStatusText.Text = $"Connected · volume {state.Volume}";
         }
-        catch (Exception ex) { _updatingUi = false; ShanlingStatusText.Text = $"Volume update failed: {ex.Message}"; }
+        catch (Exception ex)
+        {
+            SetShanlingDisconnected($"Volume update failed · {ex.Message}");
+        }
         finally { _shanlingApplyLock.Release(); }
         if (_shanlingApplyTimer.IsEnabled) { _shanlingApplyTimer.Stop(); _shanlingApplyTimer.Start(); }
     }
 
     private async Task DetectShanlingAsync(bool forceProbe = false)
     {
-        if (_autoConnecting) return;
-        // The M1 Plus is considered connected only when its USB Audio DAC
-        // interface is enumerated AND SyncLink login + GetVolume succeeds.
-        bool usbPresent = await Task.Run(IsShanlingUsbAudioPresent);
-        if (!usbPresent)
-        {
-            if (_shanlingConnected) ShanlingClient.Disconnect();
-            _shanlingConnected = false;
-            ShanlingStatusText.Text = "Disconnected · Shanling USB DAC not detected";
-            return;
-        }
-
-        if (!forceProbe && _shanlingConnected && DateTime.UtcNow - _lastShanlingProbeUtc < TimeSpan.FromSeconds(3))
-            return;
-
+        if (_closing || _autoConnecting) return;
         _autoConnecting = true;
         string ip = ShanlingIpText.Text.Trim();
         try
         {
-            // Refresh performs authenticated SyncLink connection (if needed)
-            // and a live volume request; TCP reachability alone is insufficient.
-            var state = await Task.Run(() => ShanlingClient.Refresh(ip));
+            bool usbPresent = await Task.Run(IsShanlingUsbAudioPresent);
+            if (_closing) return;
+            if (!usbPresent || !IPAddress.TryParse(ip, out var address) ||
+                address.AddressFamily != AddressFamily.InterNetwork)
+            {
+                bool wasConnected = _shanlingConnected;
+                SetShanlingDisconnected(!usbPresent ? "Waiting for Shanling USB audio" : "Enter the player’s IPv4 address");
+                if (wasConnected) await Task.Run(ShanlingClient.Disconnect);
+                return;
+            }
+
+            if (ip != _shanlingHost && _shanlingConnected)
+                SetShanlingDisconnected("Connecting to the player…");
+            if (!forceProbe && _shanlingHost == ip &&
+                DateTime.UtcNow - _lastShanlingProbeUtc < TimeSpan.FromSeconds(5)) return;
+
+            _shanlingHost = ip;
             _lastShanlingProbeUtc = DateTime.UtcNow;
-            bool wasConnected = _shanlingConnected;
+            int revision = _shanlingVolumeRevision;
+            var state = await Task.Run(() => ShanlingClient.Refresh(ip));
+            if (_closing || ShanlingIpText.Text.Trim() != ip) return;
+            bool wasReady = _shanlingConnected;
             _shanlingConnected = true;
-            if (!wasConnected) ShowWhenDeviceAppears();
-            // Refresh the hardware-reported maximum on every successful SyncLink
-            // probe. The M1 Plus maximum is configurable (not always 90), so the
-            // slider, keyboard bounds and OSD denominator must follow live state.
-            // Do not overwrite the user's in-progress slider value while dragging
-            // or while a debounced write is pending.
-            _updatingUi = true;
-            int previousMax = (int)ShanlingVolumeSlider.Maximum;
-            ShanlingVolumeSlider.Maximum = Math.Max(1, state.MaxVolume);
-            bool userChangingVolume = ShanlingVolumeSlider.IsMouseCaptureWithin || _shanlingApplyTimer.IsEnabled;
-            if (!userChangingVolume)
-                ShanlingVolumeSlider.Value = Math.Clamp(state.Volume, 0, state.MaxVolume);
-            ShanlingVolumeValue.Text = $"{(int)ShanlingVolumeSlider.Value}/{state.MaxVolume}";
-            _updatingUi = false;
-            if (previousMax != state.MaxVolume)
-                StatusText.Text = $"Shanling volume range updated · 0–{state.MaxVolume}";
-            ShanlingStatusText.Text = $"Connected · USB DAC + SyncLink · {ip}";
+            _shanlingLineOut = state.LineOut;
+            ShanlingVolumeSlider.IsEnabled = !state.LineOut;
+            if (state.LineOut) _shanlingApplyTimer.Stop();
+            if (!wasReady) ShowWhenDeviceAppears();
+            if (_settings.ShanlingHost != ip)
+            {
+                _settings = _settings with { ShanlingHost = ip };
+                QueueSettingsSave();
+            }
+
+            if (state.LineOut || (revision == _shanlingVolumeRevision && !_shanlingApplyTimer.IsEnabled &&
+                _shanlingApplyLock.CurrentCount != 0 && !ShanlingVolumeSlider.IsMouseCaptureWithin))
+            {
+                _updatingUi = true;
+                try { ShowShanlingState(state); }
+                finally { _updatingUi = false; }
+            }
+            ShanlingStatusText.Text = state.LineOut ? "Line Out · Fixed level" : $"Connected · USB DAC + SyncLink · {ip}";
         }
         catch (Exception ex)
         {
-            ShanlingClient.Disconnect();
-            _shanlingConnected = false;
-            _lastShanlingProbeUtc = DateTime.UtcNow;
-            ShanlingStatusText.Text = $"Disconnected · USB detected, SyncLink unavailable ({ex.Message})";
+            SetShanlingDisconnected($"SyncLink unavailable · {ex.Message}", keepHost: true);
+            await Task.Run(ShanlingClient.Disconnect);
         }
         finally { _autoConnecting = false; }
+    }
+
+    private void SetShanlingDisconnected(string message, bool keepHost = false)
+    {
+        _shanlingConnected = false;
+        _shanlingLineOut = false;
+        if (!keepHost) _shanlingHost = null;
+        _shanlingVolumeRevision++;
+        _shanlingApplyTimer.Stop();
+        ShanlingVolumeSlider.IsEnabled = false;
+        ShanlingVolumeValue.Text = "—";
+        ShanlingStatusText.Text = message;
     }
 
     private static bool IsShanlingUsbAudioPresent()
@@ -392,46 +630,87 @@ public partial class MainWindow : Window
 
     private async Task DetectDc07Async()
     {
-        bool present = await Task.Run(() => DeviceList.Local.GetHidDevices(0x2FC6, 0xF0B7).Any());
-        if (present && !_dc07Present)
+        if (_closing || _detectingDc07) return;
+        _detectingDc07 = true;
+        try
         {
-            try
+            bool present = await Task.Run(() => DeviceList.Local.GetHidDevices(0x2FC6, 0xF0B7).Any());
+            if (_closing) return;
+            if (present && !_dc07Present)
             {
                 StatusText.Text = "DC07 Pro detected · reading settings…";
-                var state = await Task.Run(() => _controller.ReadState());
-                ShowState(state); SetConnected(true);
+                int? savedBalance = _settings.Dc07Balance;
+                await _dc07IoLock.WaitAsync();
+                Dc07State state;
+                try { state = await Task.Run(() => _controller.ReadState(savedBalance)); }
+                finally { _dc07IoLock.Release(); }
+                if (_closing) return;
+                ShowState(state);
+                _dc07Present = true;
+                SetConnected(true);
                 ShowWhenDeviceAppears();
                 StatusText.Text = "DC07 Pro detected automatically · live control ready";
             }
-            catch (Exception ex) { _dc07Present = false; StatusText.Text = $"DC07 detected, retrying connection: {ex.Message}"; }
+            else if (!present && _dc07Present)
+            {
+                _dc07Present = false;
+                _loadedState = false;
+                _dc07ApplyTimer.Stop();
+                _dc07VolumeTimer.Stop();
+                _dc07SettingsRevision++;
+                SetConnected(false);
+                StatusText.Text = "DC07 Pro disconnected · waiting for device";
+            }
+            else if (present && !_dc07VolumeTimer.IsEnabled && !VolumeSlider.IsMouseCaptureWithin &&
+                DateTime.UtcNow - _lastDc07VolumeReadUtc >= TimeSpan.FromSeconds(4) &&
+                await _dc07IoLock.WaitAsync(0))
+            {
+                _lastDc07VolumeReadUtc = DateTime.UtcNow;
+                try
+                {
+                    int volume = await Task.Run(_controller.ReadVolume);
+                    if (_closing || !_dc07Present || _dc07VolumeTimer.IsEnabled || VolumeSlider.IsMouseCaptureWithin) return;
+                    _updatingUi = true;
+                    try
+                    {
+                        VolumeSlider.Value = volume;
+                        VolumeValue.Text = FormatDc07Volume(volume);
+                    }
+                    finally { _updatingUi = false; }
+                }
+                finally { _dc07IoLock.Release(); }
+            }
         }
-        else if (!present && _dc07Present)
+        catch (Exception ex)
         {
-            _loadedState = false; SetConnected(false);
-            StatusText.Text = "DC07 Pro disconnected · waiting for device";
+            StatusText.Text = $"DC07 detected, retrying connection: {ex.Message}";
         }
-        _dc07Present = present;
+        finally { _detectingDc07 = false; }
     }
 
     private void ShowShanlingState(ShanlingState state)
     {
         ShanlingVolumeSlider.Maximum = Math.Max(1, state.MaxVolume);
         ShanlingVolumeSlider.Value = Math.Clamp(state.Volume, 0, (int)ShanlingVolumeSlider.Maximum);
-        ShanlingVolumeValue.Text = $"{state.Volume}/{state.MaxVolume}";
+        ShanlingVolumeValue.Text = state.LineOut ? "Fixed" : $"{(int)ShanlingVolumeSlider.Value} / {(int)ShanlingVolumeSlider.Maximum}";
     }
 
-    private void ShowState(Dc07State state)
+    private void ShowState(Dc07State state, bool includeVolume = true)
     {
         _updatingUi = true;
         _loadedState = true;
-        VolumeSlider.Value = state.Volume;
-        VolumeValue.Text = $"{state.Volume} / 100";
+        if (includeVolume)
+        {
+            VolumeSlider.Value = state.Volume;
+            VolumeValue.Text = FormatDc07Volume(state.Volume);
+        }
         FilterCombo.SelectedIndex = state.Filter is >= 0 and <= 4 ? state.Filter : 4;
         HpFilterCheck.IsChecked = state.HpFilter == 1;
-        FirmwareText.Text = state.Firmware ?? "Not reported";
+        if (state.Firmware is not null || !_dc07Present) FirmwareText.Text = state.Firmware ?? "Not reported";
         SpdifCheck.IsChecked = state.Spdif == 1;
-        BalanceSlider.Value = state.Balance;
-        BalanceValue.Text = $"{state.Balance} / 20";
+        int balance = _settings.Dc07Balance is >= 0 and <= 20 ? _settings.Dc07Balance.Value : state.Balance;
+        BalanceSlider.Value = balance;
+        BalanceValue.Text = FormatBalance(balance);
         GainCombo.SelectedIndex = state.Gain is >= 0 and <= 2 ? state.Gain : 1;
         RotationCheck.IsChecked = state.Rotation == 1;
         HardwareKeysCheck.IsChecked = state.HardwareKeys == 1;
@@ -439,39 +718,26 @@ public partial class MainWindow : Window
         _updatingUi = false;
     }
 
-    private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ClickCount == 2)
-        {
-            ToggleWindowState();
-            return;
-        }
-        if (e.ButtonState == MouseButtonState.Pressed)
-            DragMove();
-    }
-
     private void MinimizeWindow_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
 
-    private void MaximizeWindow_Click(object sender, RoutedEventArgs e) => ToggleWindowState();
+    private void MaximizeWindow_Click(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
 
     private void CloseWindow_Click(object sender, RoutedEventArgs e) => Close();
 
-    private void ToggleWindowState()
-    {
-        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-        MaximizeWindowButton.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
-    }
-
     private void SetConnected(bool connected)
     {
-        ConnectionDot.Fill = connected ? MediaBrushes.SeaGreen : MediaBrushes.Gray;
+        Dc07Controls.IsEnabled = connected && !_applyingProfile;
+        if (!connected) FirmwareText.Text = "FPGA —";
+        ConnectionDot.Fill = (System.Windows.Media.Brush)FindResource(connected ? "Accent" : "Muted");
         ConnectionText.Text = connected ? "Connected" : "Disconnected";
     }
 
 }
 
 
-internal sealed record AppSettings(bool RunAtStartup, bool MinimizeToTray, bool ShowOnDeviceDetected)
+internal sealed record AppSettings(bool RunAtStartup, bool MinimizeToTray, bool ShowOnDeviceDetected, int? Dc07Balance = null, string? ShanlingHost = null,
+    HeadphoneProfile[]? Dc07Profiles = null, int? Dc07VolumeLimit = null, string? VolumeKeyTarget = null)
 {
     private static string SettingsPath => IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DAC Control Center", "settings.json");
     public static AppSettings Load()
@@ -481,15 +747,20 @@ internal sealed record AppSettings(bool RunAtStartup, bool MinimizeToTray, bool 
     }
     public void Save()
     {
+        string path = SettingsPath;
+        Directory.CreateDirectory(IOPath.GetDirectoryName(path)!);
+        string temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
-            string path = SettingsPath;
-            Directory.CreateDirectory(IOPath.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(temporaryPath, path, overwrite: true);
         }
-        catch { }
+        finally { File.Delete(temporaryPath); }
     }
+
 }
+
+internal sealed record HeadphoneProfile(string Name, int Filter, bool HpFilter, int Gain, int Balance, int? VolumeLimit);
 
 internal sealed record ShanlingState(
     int MaxVolume, int Volume, bool Muted, bool LineOut,
@@ -537,20 +808,6 @@ internal static class ShanlingClient
         }
     }
 
-    public static void SetVolumeFast(string host, int value)
-    {
-        lock (SessionGate)
-        {
-            EnsureSession(host);
-            var current = _cachedVolume ?? _activeSession!.ReadVolumeState();
-            if (current.LineOut) throw new InvalidOperationException("M1 Plus is in Line Out mode; volume is fixed.");
-            value = Math.Clamp(value, 0, current.Max);
-            byte[] nested = ProtoInt(1, current.Max).Concat(ProtoInt(2, value)).Concat(ProtoInt(3, current.Muted ? 1 : 0)).ToArray();
-            _activeSession!.Send(SetVolumeReq, ProtoBytes(1, nested));
-            _cachedVolume = current with { Volume = value };
-        }
-    }
-
     public static ShanlingState SetVolume(string host, int value)
     {
         lock (SessionGate)
@@ -565,7 +822,7 @@ internal static class ShanlingClient
                 if (current.LineOut) throw new InvalidOperationException("M1 Plus is in Line Out mode; its player volume is fixed.");
                 value = Math.Clamp(value, 0, current.Max);
                 byte[] nested = ProtoInt(1, current.Max).Concat(ProtoInt(2, value)).Concat(ProtoInt(3, current.Muted ? 1 : 0)).ToArray();
-                _activeSession.Request(SetVolumeReq, ProtoBytes(1, nested), SetVolumeResp);
+                _activeSession!.Request(SetVolumeReq, ProtoBytes(1, nested), SetVolumeResp);
                 _cachedVolume = current with { Volume = value };
                 return ToUiState(_cachedVolume!);
             }
@@ -642,10 +899,19 @@ internal static class ShanlingClient
             _client.NoDelay = true; // Disable Nagle buffering for low-latency slider updates.
             _client.ReceiveTimeout = 1500;
             _client.SendTimeout = 1500;
-            _client.Connect(address, 1751);
-            _stream = _client.GetStream();
-            Send( LoginReq, [], 99, 64);
-            _ = ReadExpected(LoginResp, TimeSpan.FromSeconds(4));
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                _client.ConnectAsync(address, 1751, timeout.Token).AsTask().GetAwaiter().GetResult();
+                _stream = _client.GetStream();
+                Send(LoginReq, [], 99, 64);
+                _ = ReadExpected(LoginResp, TimeSpan.FromSeconds(4));
+            }
+            catch
+            {
+                _client.Dispose();
+                throw;
+            }
         }
 
         public VolumeData ReadVolumeState() => ParseVolume(Request(GetVolumeReq, [], GetVolumeResp));
@@ -816,42 +1082,97 @@ internal sealed class Dc07Controller
     private const int Vid = 0x2FC6;
     private const int Pid = 0xF0B7;
 
-    public Dc07State ReadState()
-    {
-        var connection = Open();
-        using var stream = connection.Stream;
-        return ReadAll(connection.Device, stream);
-    }
-
-    public Dc07State ApplySettings(int volume, int filter, int hp, int spdif, int balance, int gain,
-        int rotation, int hardwareKeys, int timeout)
+    public Dc07State ReadState(int? savedBalance = null)
     {
         var connection = Open();
         using var stream = connection.Stream;
         var current = ReadAll(connection.Device, stream);
+        // With no saved preference, recover a full-left startup value to center.
+        int balance = savedBalance is >= 0 and <= 20
+            ? savedBalance.Value
+            : current.Balance == 0 ? 10 : current.Balance;
+        if (balance == current.Balance) return current;
 
+        return WriteAudio(connection.Device, stream, current.Spdif, balance, current.Gain);
+    }
+
+    public int ReadVolume()
+    {
+        var connection = Open();
+        using var stream = connection.Stream;
+        return QueryVolume(connection.Device, stream);
+    }
+
+    public Dc07State ApplyProfile(HeadphoneProfile profile)
+    {
+        if (profile.Filter is < 0 or > 4 || profile.Gain is < 0 or > 2 || profile.Balance is < 0 or > 20 ||
+            profile.VolumeLimit is < 1 or > 100) throw new InvalidDataException("The headphone profile contains invalid settings.");
+
+        var connection = Open();
+        using var stream = connection.Stream;
+        var current = ReadAll(connection.Device, stream, readFirmware: false);
+        int target = profile.Gain > current.Gain ? 0 : Math.Min(current.Volume, profile.VolumeLimit ?? 100);
+        if (target != current.Volume)
+        {
+            Write(connection.Device, stream, [1, 16, 239, (byte)target, (byte)target, 0, 0, 0]);
+            Thread.Sleep(180);
+            if (QueryVolume(connection.Device, stream) != target)
+                throw new InvalidOperationException("Could not verify the lower hardware volume.");
+            current = current with { Volume = target };
+        }
+        return ApplySettings(connection.Device, stream, current, profile.Filter, profile.HpFilter ? 1 : 0,
+            current.Spdif, profile.Balance, profile.Gain, current.Rotation, current.HardwareKeys, current.ScreenTimeout);
+    }
+
+    public Dc07State ApplySettings(int filter, int hp, int spdif, int balance, int gain,
+        int rotation, int hardwareKeys, int timeout)
+    {
+        var connection = Open();
+        using var stream = connection.Stream;
+        var current = ReadAll(connection.Device, stream, readFirmware: false);
+        return ApplySettings(connection.Device, stream, current, filter, hp, spdif, balance, gain,
+            rotation, hardwareKeys, timeout);
+    }
+
+    private static Dc07State ApplySettings(HidDevice device, HidStream stream, Dc07State current, int filter,
+        int hp, int spdif, int balance, int gain, int rotation, int hardwareKeys, int timeout)
+    {
         if (current.Filter != filter || current.HpFilter != hp)
         {
-            Write(connection.Device, stream, [17, 32, 223, 0, (byte)filter, (byte)hp, 0, 0]);
+            Write(device, stream, [17, 32, 223, 0, (byte)filter, (byte)hp, 0, 0]);
             Thread.Sleep(180);
+            var response = QueryFilter(device, stream);
+            if (response.Length < 6 || response[4] != filter || response[5] != hp)
+                throw new InvalidOperationException("DC07 filter readback did not match the requested values.");
         }
         if (current.Spdif != spdif || current.Balance != balance || current.Gain != gain)
         {
-            Write(connection.Device, stream, [25, 48, 207, 0, (byte)spdif, (byte)balance, (byte)gain, 0]);
+            Write(device, stream, [25, 48, 207, 0, (byte)spdif, (byte)balance, (byte)gain, 0]);
             Thread.Sleep(180);
+            var response = QueryAudio(device, stream);
+            if (response.Length < 7 || response[4] != spdif || response[5] != balance || response[6] != gain)
+                throw new InvalidOperationException("DC07 output readback did not match the requested values.");
         }
         if (current.Rotation != rotation || current.HardwareKeys != hardwareKeys || current.ScreenTimeout != timeout)
         {
-            Write(connection.Device, stream, [25, 64, 191, 0, (byte)rotation, (byte)hardwareKeys, (byte)timeout, 0]);
+            Write(device, stream, [25, 64, 191, 0, (byte)rotation, (byte)hardwareKeys, (byte)timeout, 0]);
             Thread.Sleep(180);
+            var response = QueryDisplay(device, stream);
+            if (response.Length < 7 || response[4] != rotation || response[5] != hardwareKeys || response[6] != timeout)
+                throw new InvalidOperationException("DC07 display readback did not match the requested values.");
         }
 
-        var after = ReadAll(connection.Device, stream);
-        if (after.Filter != filter || after.HpFilter != hp ||
-            after.Spdif != spdif || after.Balance != balance || after.Gain != gain ||
-            after.Rotation != rotation || after.HardwareKeys != hardwareKeys || after.ScreenTimeout != timeout)
-            throw new InvalidOperationException("One or more DC07 settings did not match the requested values after readback.");
-        return after;
+        return current with
+        {
+            Filter = filter,
+            HpFilter = hp,
+            Spdif = spdif,
+            Balance = balance,
+            Gain = gain,
+            Rotation = rotation,
+            HardwareKeys = hardwareKeys,
+            ScreenTimeout = timeout
+        };
     }
 
     // Low-latency volume path: one HID write only. No full-state read, sleep, or readback.
@@ -900,9 +1221,14 @@ internal sealed class Dc07Controller
         var connection = Open();
         using var stream = connection.Stream;
         _ = ReadAll(connection.Device, stream);
-        Write(connection.Device, stream, [25, 48, 207, 0, (byte)spdif, (byte)balance, (byte)gain, 0]);
+        return WriteAudio(connection.Device, stream, spdif, balance, gain);
+    }
+
+    private static Dc07State WriteAudio(HidDevice device, HidStream stream, int spdif, int balance, int gain)
+    {
+        Write(device, stream, [25, 48, 207, 0, (byte)spdif, (byte)balance, (byte)gain, 0]);
         Thread.Sleep(250);
-        var after = ReadAll(connection.Device, stream);
+        var after = ReadAll(device, stream);
         if (after.Spdif != spdif || after.Balance != balance || after.Gain != gain)
             throw new InvalidOperationException($"Audio readback mismatch. Expected S/PDIF={spdif}, balance={balance}, gain={gain}; received S/PDIF={after.Spdif}, balance={after.Balance}, gain={after.Gain}.");
         return after;
@@ -935,16 +1261,24 @@ internal sealed class Dc07Controller
         return (device, stream);
     }
 
-    private static Dc07State ReadAll(HidDevice device, HidStream stream)
+    private static int QueryVolume(HidDevice device, HidStream stream)
     {
-        var volume = Query(device, stream, 66, [66, 17, 238, 0, 0, 0, 0, 0]);
-        var filter = Query(device, stream, 89, [89, 33, 222, 0, 0, 0, 0, 0]);
-        var audio = Query(device, stream, 96, [96, 49, 206, 0, 0, 0, 0, 0]);
-        var display = Query(device, stream, 97, [97, 65, 190, 0, 0, 0, 0, 0]);
+        var report = Query(device, stream, 66, [66, 17, 238, 0, 0, 0, 0, 0]);
+        if (report.Length < 5 || report[4] > 100)
+            throw new InvalidDataException("DC07 reported an invalid volume.");
+        return report[4];
+    }
+
+    private static Dc07State ReadAll(HidDevice device, HidStream stream, bool readFirmware = true)
+    {
+        int volume = QueryVolume(device, stream);
+        var filter = QueryFilter(device, stream);
+        var audio = QueryAudio(device, stream);
+        var display = QueryDisplay(device, stream);
         string? firmware = null;
         try
         {
-            var fpga = Query(device, stream, 88, [88, 241, 14, 0, 0, 0, 0, 0]);
+            var fpga = readFirmware ? Query(device, stream, 88, [88, 241, 14, 0, 0, 0, 0, 0]) : [];
             if (fpga.Length >= 8)
             {
                 int minor = fpga[5];
@@ -954,12 +1288,21 @@ internal sealed class Dc07Controller
         }
         catch (TimeoutException) { /* Firmware query is optional; controls remain usable. */ }
 
-        if (volume.Length < 5 || filter.Length < 6 || audio.Length < 7 || display.Length < 7)
+        if (filter.Length < 6 || audio.Length < 7 || display.Length < 7)
             throw new InvalidDataException("DC07 response was shorter than expected.");
-        return new Dc07State(volume[4], filter[4], filter[5],
+        return new Dc07State(volume, filter[4], filter[5],
             audio[4], audio[5], audio[6],
             display[4], display[5], display[6], firmware);
     }
+
+    private static byte[] QueryFilter(HidDevice device, HidStream stream) =>
+        Query(device, stream, 89, [89, 33, 222, 0, 0, 0, 0, 0]);
+
+    private static byte[] QueryAudio(HidDevice device, HidStream stream) =>
+        Query(device, stream, 96, [96, 49, 206, 0, 0, 0, 0, 0]);
+
+    private static byte[] QueryDisplay(HidDevice device, HidStream stream) =>
+        Query(device, stream, 97, [97, 65, 190, 0, 0, 0, 0, 0]);
 
     private static byte[] Query(HidDevice device, HidStream stream, byte command, byte[] packet)
     {
@@ -1016,22 +1359,64 @@ internal sealed class LowLevelKeyboardHook : IDisposable
 }
 
 
+internal sealed class TrayMenuRenderer : Forms.ToolStripProfessionalRenderer
+{
+    private static readonly Drawing.Color Text = Drawing.Color.FromArgb(238, 243, 244);
+    private static readonly Drawing.Color Muted = Drawing.Color.FromArgb(171, 185, 193);
+
+    public TrayMenuRenderer() : base(new TrayColors()) { RoundedEdges = false; }
+
+    protected override void OnRenderItemText(Forms.ToolStripItemTextRenderEventArgs e)
+    {
+        e.TextColor = e.Item.Enabled ? Text : Muted;
+        base.OnRenderItemText(e);
+    }
+
+    protected override void OnRenderArrow(Forms.ToolStripArrowRenderEventArgs e)
+    {
+        e.ArrowColor = Text;
+        base.OnRenderArrow(e);
+    }
+
+    private sealed class TrayColors : Forms.ProfessionalColorTable
+    {
+        private static readonly Drawing.Color Panel = Drawing.Color.FromArgb(25, 30, 35);
+        private static readonly Drawing.Color Stroke = Drawing.Color.FromArgb(55, 67, 75);
+        private static readonly Drawing.Color Hover = Drawing.Color.FromArgb(41, 54, 62);
+
+        public override Drawing.Color ToolStripDropDownBackground => Panel;
+        public override Drawing.Color ImageMarginGradientBegin => Panel;
+        public override Drawing.Color ImageMarginGradientMiddle => Panel;
+        public override Drawing.Color ImageMarginGradientEnd => Panel;
+        public override Drawing.Color MenuBorder => Stroke;
+        public override Drawing.Color MenuItemBorder => Hover;
+        public override Drawing.Color MenuItemSelected => Hover;
+        public override Drawing.Color MenuItemSelectedGradientBegin => Hover;
+        public override Drawing.Color MenuItemSelectedGradientEnd => Hover;
+        public override Drawing.Color MenuItemPressedGradientBegin => Hover;
+        public override Drawing.Color MenuItemPressedGradientMiddle => Hover;
+        public override Drawing.Color MenuItemPressedGradientEnd => Hover;
+        public override Drawing.Color SeparatorDark => Stroke;
+        public override Drawing.Color SeparatorLight => Stroke;
+    }
+}
+
 internal sealed class VolumeOsdWindow : Window
 {
-    private readonly TextBlock _device = new() { FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(MediaColor.FromRgb(220, 232, 248)) };
+    private readonly TextBlock _device = new() { FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(MediaColor.FromRgb(238, 243, 244)) };
     private readonly TextBlock _value = new() { FontSize = 34, FontWeight = FontWeights.Bold, Foreground = MediaBrushes.White };
-    private readonly TextBlock _direction = new() { FontSize = 12, Foreground = new SolidColorBrush(MediaColor.FromRgb(141, 232, 255)), VerticalAlignment = VerticalAlignment.Center };
-    private readonly Border _fill = new() { Height = 7, CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(MediaColor.FromRgb(141, 232, 255)), HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
+    private readonly TextBlock _direction = new() { FontSize = 12, Foreground = new SolidColorBrush(MediaColor.FromRgb(145, 223, 208)), VerticalAlignment = VerticalAlignment.Center };
+    private readonly Border _fill = new() { Height = 7, CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(MediaColor.FromRgb(145, 223, 208)), HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
     private readonly DispatcherTimer _hide = new() { Interval = TimeSpan.FromMilliseconds(1250) };
     public VolumeOsdWindow()
     {
         Width = 310; Height = 126; WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = MediaBrushes.Transparent;
         ShowInTaskbar = false; Topmost = true; ShowActivated = false; ResizeMode = ResizeMode.NoResize;
-        var panel = new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(MediaColor.FromArgb(150, 130, 170, 210)), Background = new SolidColorBrush(MediaColor.FromArgb(238, 24, 38, 58)), Padding = new Thickness(18) };
+        var panel = new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(MediaColor.FromRgb(55, 67, 75)), Background = new SolidColorBrush(MediaColor.FromArgb(248, 25, 30, 35)), Padding = new Thickness(18) };
         var stack = new StackPanel();
-        var head = new DockPanel(); DockPanel.SetDock(_direction, Dock.Right); head.Children.Add(_direction); head.Children.Add(new TextBlock { Text = "VOLUME", FontSize = 11, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(MediaColor.FromRgb(141, 232, 255)) });
+        var head = new DockPanel(); DockPanel.SetDock(_direction, Dock.Right); head.Children.Add(_direction); head.Children.Add(new TextBlock { Text = "VOLUME", FontSize = 11, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(MediaColor.FromRgb(145, 223, 208)) });
         stack.Children.Add(head); stack.Children.Add(_device); stack.Children.Add(_value);
-        var track = new Border { Height = 7, Background = new SolidColorBrush(MediaColor.FromRgb(57, 75, 99)), CornerRadius = new CornerRadius(4), Child = _fill, Margin = new Thickness(0, 5, 0, 0) }; stack.Children.Add(track); panel.Child = stack; Content = panel;
+        var track = new Border { Height = 7, Background = new SolidColorBrush(MediaColor.FromRgb(55, 67, 75)), CornerRadius = new CornerRadius(4), Child = _fill, Margin = new Thickness(0, 5, 0, 0) }; stack.Children.Add(track); panel.Child = stack; Content = panel;
         _hide.Tick += (_, _) => { _hide.Stop(); Hide(); };
     }
     public void Show(string device, int value, int max, bool up)
