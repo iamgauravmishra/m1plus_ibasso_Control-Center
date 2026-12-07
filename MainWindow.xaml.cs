@@ -70,10 +70,21 @@ public partial class MainWindow : Window
         MinimizeToTrayCheck.Unchecked += (_, _) => SaveSettingsFromUi();
         ShowOnDeviceCheck.Checked += (_, _) => SaveSettingsFromUi();
         ShowOnDeviceCheck.Unchecked += (_, _) => SaveSettingsFromUi();
+        ThemeChoice.SelectionChanged += (_, _) =>
+        {
+            if (_loadingSettings || ThemeChoice.SelectedItem is not ListBoxItem { Tag: string mode }) return;
+            ThemeManager.Apply(mode);
+            _settings = _settings with { Theme = mode };
+            SaveSettings();
+        };
         StateChanged += (_, _) =>
         {
             MaximizeWindowButton.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
             MaximizeWindowButton.ToolTip = WindowState == WindowState.Maximized ? "Restore" : "Maximize";
+            // A maximized chrome-less window extends past the screen by the resize border; pad it back in.
+            RootLayout.Margin = WindowState == WindowState.Maximized
+                ? SystemParameters.WindowResizeBorderThickness
+                : new Thickness(0);
             if (WindowState == WindowState.Minimized && MinimizeToTrayCheck.IsChecked == true)
                 HideToTray();
         };
@@ -128,6 +139,7 @@ public partial class MainWindow : Window
         {
             _windowSource = PresentationSource.FromVisual(this) as HwndSource;
             _windowSource?.AddHook(OnDeviceMessage);
+            ThemeManager.ApplyWindowFrame(this);
         };
         Loaded += async (_, _) =>
         {
@@ -239,7 +251,10 @@ public partial class MainWindow : Window
         RunAtStartupCheck.IsChecked = _settings.RunAtStartup;
         MinimizeToTrayCheck.IsChecked = _settings.MinimizeToTray;
         ShowOnDeviceCheck.IsChecked = _settings.ShowOnDeviceDetected;
-        ShanlingIpText.Text = _settings.ShanlingHost ?? "";
+        ThemeChoice.SelectedItem = ThemeChoice.Items.OfType<ListBoxItem>()
+            .FirstOrDefault(item => (string)item.Tag == ThemeManager.Mode) ?? ThemeChoice.Items[0];
+        // 9.7.4 shipped 192.168.1.16 as the default; keep it for upgrades with no saved address.
+        ShanlingIpText.Text = _settings.ShanlingHost ?? "192.168.1.16";
         VolumeSlider.Maximum = _settings.Dc07VolumeLimit is >= 1 and <= 100 ? _settings.Dc07VolumeLimit.Value : 100;
         ProfileList.ItemsSource = _settings.Dc07Profiles ?? [];
         _loadingSettings = false;
@@ -326,6 +341,16 @@ public partial class MainWindow : Window
         Show();
         WindowState = WindowState.Normal;
         Activate();
+    }
+
+    /// <summary>Called when the app is launched again while already running.</summary>
+    internal void BringToFront()
+    {
+        RestoreFromTray();
+        // Briefly topmost so the window comes forward even if Windows blocks a plain Activate.
+        Topmost = true;
+        Topmost = false;
+        Focus();
     }
 
     private void ShowWhenDeviceAppears()
@@ -640,16 +665,19 @@ public partial class MainWindow : Window
             {
                 StatusText.Text = "DC07 Pro detected · reading settings…";
                 int? savedBalance = _settings.Dc07Balance;
+                int? volumeLimit = CurrentVolumeLimit();
                 await _dc07IoLock.WaitAsync();
                 Dc07State state;
-                try { state = await Task.Run(() => _controller.ReadState(savedBalance)); }
+                try { state = await Task.Run(() => _controller.ReadState(savedBalance, volumeLimit)); }
                 finally { _dc07IoLock.Release(); }
                 if (_closing) return;
                 ShowState(state);
                 _dc07Present = true;
                 SetConnected(true);
                 ShowWhenDeviceAppears();
-                StatusText.Text = "DC07 Pro detected automatically · live control ready";
+                StatusText.Text = state.VolumeLimited
+                    ? $"DC07 Pro detected · volume lowered to the app limit of {volumeLimit}"
+                    : "DC07 Pro detected automatically · live control ready";
             }
             else if (!present && _dc07Present)
             {
@@ -668,7 +696,9 @@ public partial class MainWindow : Window
                 _lastDc07VolumeReadUtc = DateTime.UtcNow;
                 try
                 {
-                    int volume = await Task.Run(_controller.ReadVolume);
+                    int? volumeLimit = CurrentVolumeLimit();
+                    var (volume, limited) = await Task.Run(() => _controller.ReadVolume(volumeLimit));
+                    if (limited && !_closing) StatusText.Text = $"DC07 Pro volume lowered to the app limit of {volumeLimit}";
                     if (_closing || !_dc07Present || _dc07VolumeTimer.IsEnabled || VolumeSlider.IsMouseCaptureWithin) return;
                     _updatingUi = true;
                     try
@@ -687,6 +717,9 @@ public partial class MainWindow : Window
         }
         finally { _detectingDc07 = false; }
     }
+
+    private int? CurrentVolumeLimit() =>
+        _settings.Dc07VolumeLimit is >= 1 and < 100 ? _settings.Dc07VolumeLimit : null;
 
     private void ShowShanlingState(ShanlingState state)
     {
@@ -729,7 +762,8 @@ public partial class MainWindow : Window
     {
         Dc07Controls.IsEnabled = connected && !_applyingProfile;
         if (!connected) FirmwareText.Text = "FPGA —";
-        ConnectionDot.Fill = (System.Windows.Media.Brush)FindResource(connected ? "Accent" : "Muted");
+        // Resource reference (not a copied brush) so the dot recolours when the theme changes.
+        ConnectionDot.SetResourceReference(Shape.FillProperty, connected ? "Accent" : "Muted");
         ConnectionText.Text = connected ? "Connected" : "Disconnected";
     }
 
@@ -737,7 +771,8 @@ public partial class MainWindow : Window
 
 
 internal sealed record AppSettings(bool RunAtStartup, bool MinimizeToTray, bool ShowOnDeviceDetected, int? Dc07Balance = null, string? ShanlingHost = null,
-    HeadphoneProfile[]? Dc07Profiles = null, int? Dc07VolumeLimit = null, string? VolumeKeyTarget = null)
+    HeadphoneProfile[]? Dc07Profiles = null, int? Dc07VolumeLimit = null, string? VolumeKeyTarget = null,
+    string? Theme = null)
 {
     private static string SettingsPath => IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DAC Control Center", "settings.json");
     public static AppSettings Load()
@@ -1075,32 +1110,56 @@ internal static class ShanlingClient
 
 internal sealed record Dc07State(
     int Volume, int Filter, int HpFilter, int Spdif, int Balance, int Gain,
-    int Rotation, int HardwareKeys, int ScreenTimeout, string? Firmware);
+    int Rotation, int HardwareKeys, int ScreenTimeout, string? Firmware, bool VolumeLimited = false);
 
 internal sealed class Dc07Controller
 {
     private const int Vid = 0x2FC6;
     private const int Pid = 0xF0B7;
 
-    public Dc07State ReadState(int? savedBalance = null)
+    public Dc07State ReadState(int? savedBalance = null, int? volumeLimit = null)
     {
         var connection = Open();
         using var stream = connection.Stream;
         var current = ReadAll(connection.Device, stream);
+        // The app volume limit must hold on the hardware, not only on the slider:
+        // a DAC that reconnects above the limit is lowered before control is handed over.
+        bool limited = false;
+        if (volumeLimit is int limit && current.Volume > limit)
+        {
+            SetVolumeVerified(connection.Device, stream, limit);
+            current = current with { Volume = limit };
+            limited = true;
+        }
         // With no saved preference, recover a full-left startup value to center.
         int balance = savedBalance is >= 0 and <= 20
             ? savedBalance.Value
             : current.Balance == 0 ? 10 : current.Balance;
-        if (balance == current.Balance) return current;
+        if (balance == current.Balance) return current with { VolumeLimited = limited };
 
-        return WriteAudio(connection.Device, stream, current.Spdif, balance, current.Gain);
+        return WriteAudio(connection.Device, stream, current.Spdif, balance, current.Gain) with { VolumeLimited = limited };
     }
 
-    public int ReadVolume()
+    // Periodic idle readback. Also catches the DAC's own knob raising volume past the app limit.
+    public (int Volume, bool Limited) ReadVolume(int? volumeLimit = null)
     {
         var connection = Open();
         using var stream = connection.Stream;
-        return QueryVolume(connection.Device, stream);
+        int volume = QueryVolume(connection.Device, stream);
+        if (volumeLimit is int limit && volume > limit)
+        {
+            SetVolumeVerified(connection.Device, stream, limit);
+            return (limit, true);
+        }
+        return (volume, false);
+    }
+
+    private static void SetVolumeVerified(HidDevice device, HidStream stream, int target)
+    {
+        Write(device, stream, [1, 16, 239, (byte)target, (byte)target, 0, 0, 0]);
+        Thread.Sleep(180);
+        if (QueryVolume(device, stream) != target)
+            throw new InvalidOperationException("Could not verify the lower hardware volume.");
     }
 
     public Dc07State ApplyProfile(HeadphoneProfile profile)
@@ -1114,10 +1173,7 @@ internal sealed class Dc07Controller
         int target = profile.Gain > current.Gain ? 0 : Math.Min(current.Volume, profile.VolumeLimit ?? 100);
         if (target != current.Volume)
         {
-            Write(connection.Device, stream, [1, 16, 239, (byte)target, (byte)target, 0, 0, 0]);
-            Thread.Sleep(180);
-            if (QueryVolume(connection.Device, stream) != target)
-                throw new InvalidOperationException("Could not verify the lower hardware volume.");
+            SetVolumeVerified(connection.Device, stream, target);
             current = current with { Volume = target };
         }
         return ApplySettings(connection.Device, stream, current, profile.Filter, profile.HpFilter ? 1 : 0,
