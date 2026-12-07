@@ -1,4 +1,4 @@
-Download Installer : https://github.com/iamgauravmishra/m1plus_ibasso_Control-Center/releases/download/v9.7.4/DAC-Control-Center-Setup-9.7.4.exe
+Download Installer : https://github.com/iamgauravmishra/m1plus_ibasso_Control-Center/releases/download/v9.8.0/DAC-Control-Center-Setup-9.8.0.exe
 
 # DAC Control Center
 
@@ -9,7 +9,14 @@ Windows desktop control application for supported USB DAC devices:
 
 The application provides device-specific controls, connection monitoring, volume handling, and Windows notification-area integration.
 
-> **Status:** Version 9.7.4. This is a community project package. Hardware behaviour should be verified on each supported Windows/device configuration. The source archive intentionally excludes compiled binaries and installer output.
+New in 9.8:
+
+- Named DC07 Pro headphone profiles (filter, HP filter, gain, balance and an optional app volume limit). Switching to a higher-gain profile lowers hardware volume to zero first, and the volume limit is held on the DAC itself, including after reconnects.
+- DC07 Pro channel balance is remembered across restarts.
+- Tray menu volume controls, a choice of which device the keyboard volume keys control, and "Copy diagnostics".
+- Confirmed M1 Plus volume writes over SyncLink, Line Out detection, and a remembered player IP address.
+
+> **Status:** Version 9.8.0. This is a community project package. Hardware behaviour should be verified on each supported Windows/device configuration. The source archive intentionally excludes compiled binaries and installer output.
 
 ## Requirements
 
@@ -41,7 +48,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 The script publishes a self-contained Windows x64 build and, when Inno Setup is installed, creates:
 
 ```text
-installer\Output\DAC-Control-Center-Setup-9.7.4.exe
+installer\Output\DAC-Control-Center-Setup-9.8.0.exe
 ```
 
 The installer is generated locally and is not committed to this source repository.
@@ -53,6 +60,8 @@ App.xaml
 App.xaml.cs
 MainWindow.xaml
 MainWindow.xaml.cs
+ControlTheme.xaml
+SmoothScrollViewer.cs
 DC07Pro.Wpf.csproj
 Assets/
   DAC-Control-Center.ico
@@ -81,4 +90,4 @@ Review the source and installer script before installing or distributing builds.
 
 ## License
 
-No license is included in this repository package. Unless the project owner adds a license, normal copyright restrictions apply; public visibility on GitHub does not automatically grant permission to reuse, modify, or redistribute the code.
+Released under the MIT License. See [LICENSE.txt](LICENSE.txt).
