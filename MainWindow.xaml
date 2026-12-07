@@ -83,7 +83,7 @@
                           IsSnapToTickEnabled="True" AutomationProperties.Name="DC07 Pro volume"/>
                   <Border Style="{StaticResource CardDivider}"/>
                   <DockPanel>
-                    <Button DockPanel.Dock="Right" Content="Center" Click="CenterBalance_Click"
+                    <Button DockPanel.Dock="Right" Content="Reset" Click="CenterBalance_Click"
                             Style="{StaticResource SubtleButton}" ToolTip="Reset balance to center"
                             AutomationProperties.Name="Reset balance to center"/>
                     <Label Content="Balance" Target="{Binding ElementName=BalanceSlider}"
