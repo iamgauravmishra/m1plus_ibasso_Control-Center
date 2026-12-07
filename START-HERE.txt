@@ -1,4 +1,4 @@
-DAC Control Center v9.7.4 — GitHub source package
+DAC Control Center v9.8.0 — GitHub source package
 
 Run from PowerShell:
   dotnet restore .\DC07Pro.Wpf.csproj
