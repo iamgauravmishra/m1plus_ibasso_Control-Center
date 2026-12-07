@@ -3,98 +3,112 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:DC07Pro.Wpf"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Title="DAC Control Center" Width="880" Height="800" MinWidth="660" MinHeight="460"
+        Title="DAC Control Center" Width="560" Height="660" MinWidth="440" MinHeight="400"
         WindowStyle="None" ResizeMode="CanResize" WindowStartupLocation="CenterScreen"
-        Background="#101316" Foreground="#EEF3F4" FontFamily="Segoe UI" FontSize="13"
-        UseLayoutRounding="True" SnapsToDevicePixels="True">
+        Background="{DynamicResource Canvas}" Foreground="{DynamicResource Text}" FontFamily="Segoe UI" FontSize="13"
+        UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
     <ResourceDictionary Source="ControlTheme.xaml"/>
   </Window.Resources>
   <shell:WindowChrome.WindowChrome>
-    <shell:WindowChrome CaptionHeight="40" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0"/>
+    <shell:WindowChrome CaptionHeight="34" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0"/>
   </shell:WindowChrome.WindowChrome>
 
-  <Grid>
+  <Grid x:Name="RootLayout">
     <Grid.RowDefinitions>
-      <RowDefinition Height="42"/>
+      <RowDefinition Height="34"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}" BorderThickness="0,0,0,1">
-      <Grid Margin="18,3,6,3">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="40"/>
-          <ColumnDefinition Width="40"/>
-          <ColumnDefinition Width="40"/>
-        </Grid.ColumnDefinitions>
-        <TextBlock Text="DAC Control Center" FontWeight="SemiBold" VerticalAlignment="Center"/>
-        <Button Grid.Column="1" Content="&#xE921;" Style="{StaticResource CaptionButton}"
-                AutomationProperties.Name="Minimize" ToolTip="Minimize" Click="MinimizeWindow_Click"
-                shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
-        <Button Grid.Column="2" x:Name="MaximizeWindowButton" Content="&#xE922;" Style="{StaticResource CaptionButton}"
-                AutomationProperties.Name="Maximize or restore" ToolTip="Maximize or restore" Click="MaximizeWindow_Click"
-                shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
-        <Button Grid.Column="3" Content="&#xE8BB;" Style="{StaticResource CaptionButton}"
-                AutomationProperties.Name="Close" ToolTip="Close" Click="CloseWindow_Click"
-                shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
-      </Grid>
-    </Border>
 
-    <TabControl Grid.Row="1" Margin="24,16,24,0">
-      <TabItem Header="iBasso DC07 Pro">
+    <!-- Title bar -->
+    <Grid Background="{DynamicResource Canvas}">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <StackPanel Orientation="Horizontal" Margin="14,0,0,0" VerticalAlignment="Center">
+        <TextBlock Text="&#xE7F6;" FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="{DynamicResource Accent}"
+                   VerticalAlignment="Center" Margin="0,0,10,0"/>
+        <TextBlock Text="DAC Control Center" FontSize="12" VerticalAlignment="Center"/>
+      </StackPanel>
+      <Button Grid.Column="1" Content="&#xE921;" Style="{StaticResource CaptionButton}"
+              AutomationProperties.Name="Minimize" ToolTip="Minimize" Click="MinimizeWindow_Click"
+              shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
+      <Button Grid.Column="2" x:Name="MaximizeWindowButton" Content="&#xE922;" Style="{StaticResource CaptionButton}"
+              AutomationProperties.Name="Maximize or restore" ToolTip="Maximize or restore" Click="MaximizeWindow_Click"
+              shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
+      <Button Grid.Column="3" Content="&#xE8BB;" Style="{StaticResource CloseCaptionButton}"
+              AutomationProperties.Name="Close" ToolTip="Close" Click="CloseWindow_Click"
+              shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
+    </Grid>
+
+    <TabControl Grid.Row="1" Margin="12,2,12,0">
+      <TabItem Header="DC07 Pro" AutomationProperties.Name="iBasso DC07 Pro">
         <local:SmoothScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                       PanningMode="VerticalOnly">
-          <StackPanel Margin="0,10,8,0" MaxWidth="920">
-            <Grid Margin="0,0,0,14">
+          <StackPanel Margin="4,0,6,12" MaxWidth="760">
+            <!-- Device header: name, connection state and firmware on one compact block -->
+            <Grid Margin="0,0,0,10">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
               <StackPanel>
-                <TextBlock Text="iBasso DC07 Pro" FontSize="23" FontWeight="SemiBold"/>
-                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                  <Ellipse x:Name="ConnectionDot" Width="8" Height="8" Fill="{StaticResource Muted}" Margin="0,0,8,0"/>
+                <TextBlock Text="iBasso DC07 Pro" Style="{StaticResource PageTitle}"/>
+                <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                  <Ellipse x:Name="ConnectionDot" Width="7" Height="7" Fill="{DynamicResource Muted}" Margin="0,0,6,0"
+                           VerticalAlignment="Center"/>
                   <TextBlock x:Name="ConnectionText" Text="Detecting…" Style="{StaticResource SecondaryText}"/>
                 </StackPanel>
               </StackPanel>
-              <TextBlock Grid.Column="1" x:Name="FirmwareText" Text="FPGA —" VerticalAlignment="Center"
-                         Style="{StaticResource SecondaryText}" Margin="16,0,0,0"/>
+              <TextBlock Grid.Column="1" x:Name="FirmwareText" Text="FPGA —" VerticalAlignment="Bottom"
+                         Style="{StaticResource SecondaryText}" Margin="12,0,0,0"/>
             </Grid>
             <StackPanel x:Name="Dc07Controls" IsEnabled="False">
               <Border Style="{StaticResource Card}">
                 <StackPanel>
-                  <DockPanel Margin="0,0,0,6">
+                  <DockPanel>
                     <TextBlock DockPanel.Dock="Right" x:Name="VolumeValue" Text="— / 100" Margin="12,0,0,0"
                                Style="{StaticResource ValueText}" TextAlignment="Right"/>
-                    <Label Content="Master volume" Target="{Binding ElementName=VolumeSlider}"
-                           Foreground="{StaticResource Text}" FontSize="16" FontWeight="SemiBold" Padding="0"
+                    <TextBlock Text="&#xE767;" FontFamily="{StaticResource IconFont}" FontSize="16"
+                               Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <Label Content="Volume" Target="{Binding ElementName=VolumeSlider}"
+                           Foreground="{DynamicResource Text}" FontSize="14" FontWeight="SemiBold" Padding="0"
                            VerticalContentAlignment="Center"/>
                   </DockPanel>
-                  <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100" Value="40" TickFrequency="1"
+                  <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100" Value="40" TickFrequency="1" Margin="0,4,0,0"
                           IsSnapToTickEnabled="True" AutomationProperties.Name="DC07 Pro volume"/>
-                  <Border Height="1" Background="{StaticResource Stroke}" Margin="0,12"/>
-                  <DockPanel Margin="0,0,0,5">
-                    <Button DockPanel.Dock="Right" Content="Reset to center" Click="CenterBalance_Click"
-                            MinHeight="30" Padding="8,3" Margin="12,0,0,0"/>
-                    <Label Content="Channel balance" Target="{Binding ElementName=BalanceSlider}"
-                           Foreground="{StaticResource Text}" FontWeight="SemiBold" Padding="0"
+                  <Border Style="{StaticResource CardDivider}"/>
+                  <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="Center" Click="CenterBalance_Click"
+                            Style="{StaticResource SubtleButton}" ToolTip="Reset balance to center"
+                            AutomationProperties.Name="Reset balance to center"/>
+                    <Label Content="Balance" Target="{Binding ElementName=BalanceSlider}"
+                           Foreground="{DynamicResource Text}" FontWeight="SemiBold" Padding="0"
                            VerticalContentAlignment="Center"/>
                   </DockPanel>
-                  <Slider x:Name="BalanceSlider" Minimum="0" Maximum="20" Value="10" TickFrequency="1"
-                          IsSnapToTickEnabled="True" AutomationProperties.Name="DC07 Pro channel balance"/>
-                  <Grid Margin="2,0,2,0">
-                    <TextBlock Text="Left" Style="{StaticResource SecondaryText}" HorizontalAlignment="Left"/>
-                    <TextBlock x:Name="BalanceValue" Text="Center" Foreground="{StaticResource Accent}"
-                               FontWeight="SemiBold" HorizontalAlignment="Center"/>
-                    <TextBlock Text="Right" Style="{StaticResource SecondaryText}" HorizontalAlignment="Right"/>
+                  <Grid Margin="0,2,0,0">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="L" Style="{StaticResource SecondaryText}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <Slider Grid.Column="1" x:Name="BalanceSlider" Minimum="0" Maximum="20" Value="10" TickFrequency="1"
+                            IsSnapToTickEnabled="True" AutomationProperties.Name="DC07 Pro channel balance"/>
+                    <TextBlock Grid.Column="2" Text="R" Style="{StaticResource SecondaryText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                   </Grid>
+                  <TextBlock x:Name="BalanceValue" Text="Center" Foreground="{DynamicResource Accent}" FontSize="12"
+                             FontWeight="SemiBold" HorizontalAlignment="Center"/>
                 </StackPanel>
               </Border>
 
               <Border Style="{StaticResource Card}">
                 <StackPanel>
-                  <TextBlock Text="Headphone profiles" Style="{StaticResource SectionTitle}" Margin="0,0,0,14"/>
+                  <TextBlock Text="Headphone profiles" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
                   <Grid>
                     <Grid.ColumnDefinitions>
                       <ColumnDefinition Width="*"/>
@@ -102,35 +116,44 @@
                       <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <ComboBox x:Name="ProfileList" DisplayMemberPath="Name" AutomationProperties.Name="Saved headphone profiles"/>
-                    <Button Grid.Column="1" Content="Apply" Click="ApplyProfile_Click" Margin="8,0,0,0"
+                    <Button Grid.Column="1" Content="Apply" Click="ApplyProfile_Click" Margin="6,0,0,0"
                             Style="{StaticResource PrimaryButton}"/>
-                    <Button Grid.Column="2" Content="Delete" Click="DeleteProfile_Click" Margin="8,0,0,0"/>
+                    <Button Grid.Column="2" Click="DeleteProfile_Click" Margin="6,0,0,0" Padding="9,4"
+                            ToolTip="Delete selected profile" AutomationProperties.Name="Delete selected profile">
+                      <TextBlock Text="&#xE74D;" FontFamily="{StaticResource IconFont}" FontSize="14"/>
+                    </Button>
                   </Grid>
-                  <Grid Margin="0,14,0,0">
+                  <Grid Margin="0,10,0,0">
                     <Grid.ColumnDefinitions>
                       <ColumnDefinition Width="*"/>
-                      <ColumnDefinition Width="114"/>
+                      <ColumnDefinition Width="72"/>
                       <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
                       <RowDefinition Height="Auto"/>
                       <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <TextBlock Text="Profile name" Style="{StaticResource FieldLabel}"/>
-                    <TextBlock Grid.Column="1" Text="Limit (optional)" Style="{StaticResource FieldLabel}" Margin="8,0,0,6"/>
+                    <TextBlock Text="New profile name" Style="{StaticResource FieldLabel}"/>
+                    <TextBlock Grid.Column="1" Text="Limit" Style="{StaticResource FieldLabel}" Margin="6,0,0,4"
+                               ToolTip="Optional volume limit, 1–100"/>
                     <TextBox Grid.Row="1" x:Name="ProfileName" MaxLength="40" AutomationProperties.Name="Profile name"/>
-                    <TextBox Grid.Row="1" Grid.Column="1" x:Name="ProfileLimit" MaxLength="3" Margin="8,0,0,0"
+                    <TextBox Grid.Row="1" Grid.Column="1" x:Name="ProfileLimit" MaxLength="3" Margin="6,0,0,0"
                              AutomationProperties.Name="Optional app volume limit" ToolTip="Enter 1–100, or leave blank"/>
-                    <Button Grid.Row="1" Grid.Column="2" Content="Save current settings" Click="SaveProfile_Click" Margin="8,0,0,0"/>
+                    <Button Grid.Row="1" Grid.Column="2" Content="Save current" Click="SaveProfile_Click" Margin="6,0,0,0"
+                            ToolTip="Save current settings as a profile" AutomationProperties.Name="Save current settings"/>
                   </Grid>
                 </StackPanel>
               </Border>
 
-              <Expander Header="Advanced DC07 Pro controls" Margin="0,0,0,12">
+              <Expander Header="Advanced controls" AutomationProperties.Name="Advanced DC07 Pro controls">
                 <StackPanel>
-                  <Border Style="{StaticResource Card}">
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="12"/>
+                      <ColumnDefinition Width="1.7*"/>
+                    </Grid.ColumnDefinitions>
                     <StackPanel>
-                      <TextBlock Text="Output" Style="{StaticResource SectionTitle}" Margin="0,0,0,12"/>
                       <TextBlock Text="Gain" Style="{StaticResource FieldLabel}"/>
                       <ListBox x:Name="GainCombo" SelectedIndex="1" AutomationProperties.Name="Gain">
                         <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate></ListBox.ItemsPanel>
@@ -138,26 +161,8 @@
                         <ListBoxItem Content="Mid"/>
                         <ListBoxItem Content="High"/>
                       </ListBox>
-                      <CheckBox x:Name="SpdifCheck" Content="S/PDIF output"/>
                     </StackPanel>
-                  </Border>
-                  <Border Style="{StaticResource Card}">
-                    <StackPanel>
-                      <TextBlock Text="Digital filter" Style="{StaticResource SectionTitle}" Margin="0,0,0,12"/>
-                      <ListBox x:Name="FilterCombo" SelectedIndex="4" AutomationProperties.Name="Digital filter">
-                        <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate></ListBox.ItemsPanel>
-                        <ListBoxItem Content="Phase-comp Fast"/>
-                        <ListBoxItem Content="Phase-comp Slow"/>
-                        <ListBoxItem Content="Low-lat Fast"/>
-                        <ListBoxItem Content="Low-lat Slow"/>
-                        <ListBoxItem Content="NOS"/>
-                      </ListBox>
-                      <CheckBox x:Name="HpFilterCheck" Content="HP filter"/>
-                    </StackPanel>
-                  </Border>
-                  <Border Style="{StaticResource Card}" Margin="0">
-                    <StackPanel>
-                      <TextBlock Text="Display &amp; controls" Style="{StaticResource SectionTitle}" Margin="0,0,0,12"/>
+                    <StackPanel Grid.Column="2">
                       <TextBlock Text="Screen timeout" Style="{StaticResource FieldLabel}"/>
                       <ListBox x:Name="TimeoutCombo" SelectedIndex="0" AutomationProperties.Name="Screen timeout">
                         <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="4"/></ItemsPanelTemplate></ListBox.ItemsPanel>
@@ -166,12 +171,24 @@
                         <ListBoxItem Content="30 s"/>
                         <ListBoxItem Content="Always on"/>
                       </ListBox>
-                      <WrapPanel>
-                        <CheckBox x:Name="RotationCheck" Content="Rotate display" Margin="0,0,20,0"/>
-                        <CheckBox x:Name="HardwareKeysCheck" Content="Hardware key control"/>
-                      </WrapPanel>
                     </StackPanel>
-                  </Border>
+                  </Grid>
+                  <TextBlock Text="Digital filter" Style="{StaticResource FieldLabel}" Margin="0,6,0,4"/>
+                  <ListBox x:Name="FilterCombo" SelectedIndex="4" AutomationProperties.Name="Digital filter">
+                    <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                    <ListBoxItem Content="Phase-comp Fast"/>
+                    <ListBoxItem Content="Phase-comp Slow"/>
+                    <ListBoxItem Content="Low-lat Fast"/>
+                    <ListBoxItem Content="Low-lat Slow"/>
+                    <ListBoxItem Content="NOS"/>
+                  </ListBox>
+                  <Border Style="{StaticResource CardDivider}" Margin="0,6,0,4"/>
+                  <UniformGrid Columns="2">
+                    <CheckBox x:Name="SpdifCheck" Content="S/PDIF output"/>
+                    <CheckBox x:Name="HpFilterCheck" Content="HP filter"/>
+                    <CheckBox x:Name="RotationCheck" Content="Rotate display"/>
+                    <CheckBox x:Name="HardwareKeysCheck" Content="Hardware key control"/>
+                  </UniformGrid>
                 </StackPanel>
               </Expander>
             </StackPanel>
@@ -179,28 +196,30 @@
         </local:SmoothScrollViewer>
       </TabItem>
 
-      <TabItem Header="Shanling M1 Plus">
+      <TabItem Header="M1 Plus" AutomationProperties.Name="Shanling M1 Plus">
         <local:SmoothScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
-          <StackPanel Margin="0,10,8,0" MaxWidth="920">
-            <TextBlock Text="Shanling M1 Plus" FontSize="23" FontWeight="SemiBold"/>
+          <StackPanel Margin="4,0,6,12" MaxWidth="760">
+            <TextBlock Text="Shanling M1 Plus" Style="{StaticResource PageTitle}"/>
             <TextBlock x:Name="ShanlingStatusText" Text="Waiting for USB audio and SyncLink"
-                       Style="{StaticResource SecondaryText}" Margin="0,4,0,14"/>
+                       Style="{StaticResource SecondaryText}" Margin="0,2,0,10"/>
             <Border Style="{StaticResource Card}">
               <StackPanel>
-                <DockPanel Margin="0,0,0,6">
+                <DockPanel>
                   <TextBlock DockPanel.Dock="Right" x:Name="ShanlingVolumeValue" Text="—" Margin="12,0,0,0"
                              Style="{StaticResource ValueText}" TextAlignment="Right"/>
-                  <Label Content="Master volume" Target="{Binding ElementName=ShanlingVolumeSlider}"
-                         Foreground="{StaticResource Text}" FontSize="16" FontWeight="SemiBold" Padding="0"
+                  <TextBlock Text="&#xE767;" FontFamily="{StaticResource IconFont}" FontSize="16"
+                             Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <Label Content="Volume" Target="{Binding ElementName=ShanlingVolumeSlider}"
+                         Foreground="{DynamicResource Text}" FontSize="14" FontWeight="SemiBold" Padding="0"
                          VerticalContentAlignment="Center"/>
                 </DockPanel>
-                <Slider x:Name="ShanlingVolumeSlider" IsEnabled="False" Minimum="0" Maximum="90" Value="61"
+                <Slider x:Name="ShanlingVolumeSlider" IsEnabled="False" Minimum="0" Maximum="90" Value="61" Margin="0,4,0,0"
                         TickFrequency="1" IsSnapToTickEnabled="True" AutomationProperties.Name="Shanling M1 Plus volume"/>
               </StackPanel>
             </Border>
             <Border Style="{StaticResource Card}">
               <StackPanel>
-                <TextBlock Text="SyncLink connection" Style="{StaticResource SectionTitle}" Margin="0,0,0,12"/>
+                <TextBlock Text="SyncLink connection" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
                 <TextBlock Text="Player IPv4 address" Style="{StaticResource FieldLabel}"/>
                 <Grid>
                   <Grid.ColumnDefinitions>
@@ -208,11 +227,11 @@
                     <ColumnDefinition Width="Auto"/>
                   </Grid.ColumnDefinitions>
                   <TextBox x:Name="ShanlingIpText" AutomationProperties.Name="Player IPv4 address"/>
-                  <Button Grid.Column="1" Content="Connect" Click="ConnectShanling_Click" Margin="8,0,0,0"
+                  <Button Grid.Column="1" Content="Connect" Click="ConnectShanling_Click" Margin="6,0,0,0"
                           Style="{StaticResource PrimaryButton}"/>
                 </Grid>
                 <TextBlock Text="Connect the player in USB DAC mode, then enter its local IP address."
-                           Style="{StaticResource SecondaryText}" Margin="0,10,0,0"/>
+                           Style="{StaticResource SecondaryText}" Margin="0,8,0,0"/>
               </StackPanel>
             </Border>
           </StackPanel>
@@ -221,11 +240,24 @@
 
       <TabItem Header="Settings">
         <local:SmoothScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
-          <StackPanel Margin="0,10,8,0" MaxWidth="920">
-            <TextBlock Text="Settings" FontSize="23" FontWeight="SemiBold" Margin="0,0,0,14"/>
+          <StackPanel Margin="4,0,6,12" MaxWidth="760">
+            <TextBlock Text="Settings" Style="{StaticResource PageTitle}" Margin="0,0,0,10"/>
             <Border Style="{StaticResource Card}">
               <StackPanel>
-                <TextBlock Text="Startup and background" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
+                <TextBlock Text="Appearance" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
+                <TextBlock Text="Theme" Style="{StaticResource FieldLabel}"/>
+                <ListBox x:Name="ThemeChoice" SelectedIndex="0" AutomationProperties.Name="App theme" HorizontalAlignment="Left"
+                         Width="270">
+                  <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                  <ListBoxItem Content="System" Tag="system" ToolTip="Follow the Windows light or dark setting"/>
+                  <ListBoxItem Content="Light" Tag="light"/>
+                  <ListBoxItem Content="Dark" Tag="dark"/>
+                </ListBox>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}">
+              <StackPanel>
+                <TextBlock Text="Startup and background" Style="{StaticResource SectionTitle}" Margin="0,0,0,4"/>
                 <CheckBox x:Name="RunAtStartupCheck" Content="Run DAC Control Center when I sign in to Windows"/>
                 <CheckBox x:Name="MinimizeToTrayCheck" Content="Minimize to the system tray"/>
                 <CheckBox x:Name="ShowOnDeviceCheck" Content="Show the window when a supported DAC connects"/>
@@ -233,7 +265,7 @@
             </Border>
             <Border Style="{StaticResource Card}">
               <StackPanel>
-                <TextBlock Text="System tray" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
+                <TextBlock Text="System tray" Style="{StaticResource SectionTitle}" Margin="0,0,0,4"/>
                 <TextBlock Text="Use the tray menu to adjust either DAC, choose where volume keys go, or copy diagnostics."
                            Style="{StaticResource SecondaryText}"/>
               </StackPanel>
@@ -243,8 +275,9 @@
       </TabItem>
     </TabControl>
 
-    <Border Grid.Row="2" Background="{StaticResource Panel}" BorderBrush="{StaticResource Stroke}" BorderThickness="0,1,0,0"
-            Padding="24,9">
+    <!-- Status bar -->
+    <Border Grid.Row="2" Background="{DynamicResource Chrome}" BorderBrush="{DynamicResource Divider}" BorderThickness="0,1,0,0"
+            Padding="16,5">
       <TextBlock x:Name="StatusText" Text="Detecting devices…" Style="{StaticResource SecondaryText}" TextWrapping="NoWrap"
                  TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
     </Border>

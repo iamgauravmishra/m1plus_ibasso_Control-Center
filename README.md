@@ -15,6 +15,7 @@ New in 9.8:
 - DC07 Pro channel balance is remembered across restarts.
 - Tray menu volume controls, a choice of which device the keyboard volume keys control, and "Copy diagnostics".
 - Confirmed M1 Plus volume writes over SyncLink, Line Out detection, and a remembered player IP address.
+- A smaller, Windows 11 style window with light and dark themes. The theme follows Windows by default and can be set in Settings > Appearance.
 
 > **Status:** Version 9.8.0. This is a community project package. Hardware behaviour should be verified on each supported Windows/device configuration. The source archive intentionally excludes compiled binaries and installer output.
 
@@ -61,6 +62,10 @@ App.xaml.cs
 MainWindow.xaml
 MainWindow.xaml.cs
 ControlTheme.xaml
+ThemeManager.cs
+Themes/
+  Dark.xaml
+  Light.xaml
 SmoothScrollViewer.cs
 DC07Pro.Wpf.csproj
 Assets/
