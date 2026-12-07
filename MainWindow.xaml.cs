@@ -343,6 +343,16 @@ public partial class MainWindow : Window
         Activate();
     }
 
+    /// <summary>Called when the app is launched again while already running.</summary>
+    internal void BringToFront()
+    {
+        RestoreFromTray();
+        // Briefly topmost so the window comes forward even if Windows blocks a plain Activate.
+        Topmost = true;
+        Topmost = false;
+        Focus();
+    }
+
     private void ShowWhenDeviceAppears()
     {
         if (ShowOnDeviceCheck.IsChecked == true && !IsVisible)
