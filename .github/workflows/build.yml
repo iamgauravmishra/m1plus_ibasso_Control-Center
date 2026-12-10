@@ -1,0 +1,40 @@
+name: Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore DC07Pro.Wpf.csproj
+
+      - name: Check formatting
+        run: dotnet format whitespace DC07Pro.Wpf.csproj --verify-no-changes --no-restore
+
+      - name: Build (warnings are errors)
+        run: dotnet build DC07Pro.Wpf.csproj -c Release --no-restore -warnaserror
+
+      - name: Publish (same settings as Build-Installer.ps1)
+        run: >
+          dotnet publish DC07Pro.Wpf.csproj -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish
+
+      - name: Check installer version matches the project
+        shell: pwsh
+        run: |
+          $proj = ([xml](Get-Content DC07Pro.Wpf.csproj)).Project.PropertyGroup.Version
+          $iss = Select-String -Path installer/DAC-Control-Center.iss -Pattern '#define MyAppVersion "(.+)"'
+          $issVersion = $iss.Matches[0].Groups[1].Value
+          if ($proj -ne $issVersion) { throw "csproj version $proj does not match installer version $issVersion" }
+          Write-Host "Version $proj"

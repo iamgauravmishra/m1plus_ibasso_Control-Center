@@ -14,7 +14,11 @@ internal sealed record ShanlingState(
 {
     public string PlayModeLabel => PlayMode switch
     {
-        0 => "Sequential", 1 => "Repeat one", 2 => "Random", 3 => "Repeat all", _ => "Unknown"
+        0 => "Sequential",
+        1 => "Repeat one",
+        2 => "Random",
+        3 => "Repeat all",
+        _ => "Unknown"
     };
 }
 

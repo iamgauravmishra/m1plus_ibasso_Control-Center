@@ -259,7 +259,7 @@ internal sealed class Dc07Controller
     {
         Write(device, stream, packet);
         var until = DateTime.UtcNow.AddSeconds(2);
-        var buffer = new byte[device.MaxInputReportLength];
+        var buffer = new byte[device.GetMaxInputReportLength()];
         while (DateTime.UtcNow < until)
         {
             stream.ReadTimeout = 250;
@@ -285,8 +285,8 @@ internal sealed class Dc07Controller
     private static void Write(HidDevice device, HidStream stream, byte[] packet)
     {
         if (packet.Length != 8) throw new ArgumentException("DC07 packet must be 8 bytes.");
-        if (device.MaxOutputReportLength < 9) throw new InvalidOperationException("Unexpected HID output report length.");
-        var report = new byte[device.MaxOutputReportLength];
+        if (device.GetMaxOutputReportLength() < 9) throw new InvalidOperationException("Unexpected HID output report length.");
+        var report = new byte[device.GetMaxOutputReportLength()];
         report[0] = 0;
         Buffer.BlockCopy(packet, 0, report, 1, 8);
         stream.Write(report);
