@@ -67,10 +67,27 @@
               <TextBlock Grid.Column="1" x:Name="FirmwareText" Text="FPGA —" VerticalAlignment="Bottom"
                          Style="{StaticResource SecondaryText}" Margin="12,0,0,0"/>
             </Grid>
+            <Border x:Name="Dc07SignalCard" Style="{StaticResource Card}" Visibility="Collapsed">
+              <StackPanel>
+                <DockPanel>
+                  <TextBlock DockPanel.Dock="Right" x:Name="Dc07SignalFormat" Style="{StaticResource ValueText}"
+                             TextAlignment="Right" Margin="12,0,0,0"/>
+                  <TextBlock Text="Signal" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                </DockPanel>
+                <TextBlock x:Name="Dc07SignalHeadline" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                <TextBlock x:Name="Dc07SignalNotes" Style="{StaticResource SecondaryText}" TextWrapping="Wrap" Margin="0,2,0,0"
+                           Visibility="Collapsed"/>
+              </StackPanel>
+            </Border>
             <StackPanel x:Name="Dc07Controls" IsEnabled="False">
               <Border Style="{StaticResource Card}">
                 <StackPanel>
                   <DockPanel>
+                    <Button DockPanel.Dock="Right" x:Name="Dc07MuteButton" Click="Dc07Mute_Click" Margin="8,0,0,0" Padding="7,3"
+                            Style="{StaticResource SubtleButton}" ToolTip="Mute (the volume is restored gently)"
+                            AutomationProperties.Name="Mute DC07 Pro">
+                      <TextBlock x:Name="Dc07MuteIcon" Text="&#xE767;" FontFamily="{StaticResource IconFont}" FontSize="14"/>
+                    </Button>
                     <TextBlock DockPanel.Dock="Right" x:Name="VolumeValue" Text="— / 100" Margin="12,0,0,0"
                                Style="{StaticResource ValueText}" TextAlignment="Right"/>
                     <TextBlock Text="&#xE767;" FontFamily="{StaticResource IconFont}" FontSize="16"
@@ -140,7 +157,8 @@
                     <TextBox Grid.Row="1" Grid.Column="1" x:Name="ProfileLimit" MaxLength="3" Margin="6,0,0,0"
                              AutomationProperties.Name="Optional app volume limit" ToolTip="Enter 1–100, or leave blank"/>
                     <Button Grid.Row="1" Grid.Column="2" Content="Save current" Click="SaveProfile_Click" Margin="6,0,0,0"
-                            ToolTip="Save current settings as a profile" AutomationProperties.Name="Save current settings"/>
+                            ToolTip="Save gain, filter, HP filter, balance, S/PDIF, volume and the limit as a profile"
+                            AutomationProperties.Name="Save current settings"/>
                   </Grid>
                 </StackPanel>
               </Border>
@@ -173,6 +191,17 @@
                       </ListBox>
                     </StackPanel>
                   </Grid>
+                  <Border x:Name="GainPrompt" Visibility="Collapsed" Margin="0,8,0,0" Padding="10,8"
+                          Background="{DynamicResource AccentTint}" CornerRadius="{StaticResource ControlRadius}">
+                    <StackPanel>
+                      <TextBlock x:Name="GainPromptText" TextWrapping="Wrap"/>
+                      <WrapPanel Margin="0,8,0,0">
+                        <Button x:Name="GainLowerButton" Click="GainLower_Click" Style="{StaticResource PrimaryButton}" Margin="0,0,6,0"/>
+                        <Button Content="Keep volume" Click="GainKeep_Click" Margin="0,0,6,0"/>
+                        <Button Content="Cancel" Click="GainCancel_Click" Style="{StaticResource SubtleButton}"/>
+                      </WrapPanel>
+                    </StackPanel>
+                  </Border>
                   <TextBlock Text="Digital filter" Style="{StaticResource FieldLabel}" Margin="0,6,0,4"/>
                   <ListBox x:Name="FilterCombo" SelectedIndex="4" AutomationProperties.Name="Digital filter">
                     <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate></ListBox.ItemsPanel>
@@ -202,9 +231,26 @@
             <TextBlock Text="Shanling M1 Plus" Style="{StaticResource PageTitle}"/>
             <TextBlock x:Name="ShanlingStatusText" Text="Waiting for USB audio and SyncLink"
                        Style="{StaticResource SecondaryText}" Margin="0,2,0,10"/>
+            <Border x:Name="ShanlingSignalCard" Style="{StaticResource Card}" Visibility="Collapsed">
+              <StackPanel>
+                <DockPanel>
+                  <TextBlock DockPanel.Dock="Right" x:Name="ShanlingSignalFormat" Style="{StaticResource ValueText}"
+                             TextAlignment="Right" Margin="12,0,0,0"/>
+                  <TextBlock Text="Signal" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                </DockPanel>
+                <TextBlock x:Name="ShanlingSignalHeadline" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                <TextBlock x:Name="ShanlingSignalNotes" Style="{StaticResource SecondaryText}" TextWrapping="Wrap" Margin="0,2,0,0"
+                           Visibility="Collapsed"/>
+              </StackPanel>
+            </Border>
             <Border Style="{StaticResource Card}">
               <StackPanel>
                 <DockPanel>
+                  <Button DockPanel.Dock="Right" x:Name="ShanlingMuteButton" Click="ShanlingMute_Click" Margin="8,0,0,0" Padding="7,3"
+                          Style="{StaticResource SubtleButton}" ToolTip="Mute" IsEnabled="False"
+                          AutomationProperties.Name="Mute M1 Plus">
+                    <TextBlock x:Name="ShanlingMuteIcon" Text="&#xE767;" FontFamily="{StaticResource IconFont}" FontSize="14"/>
+                  </Button>
                   <TextBlock DockPanel.Dock="Right" x:Name="ShanlingVolumeValue" Text="—" Margin="12,0,0,0"
                              Style="{StaticResource ValueText}" TextAlignment="Right"/>
                   <TextBlock Text="&#xE767;" FontFamily="{StaticResource IconFont}" FontSize="16"
@@ -215,6 +261,30 @@
                 </DockPanel>
                 <Slider x:Name="ShanlingVolumeSlider" IsEnabled="False" Minimum="0" Maximum="90" Value="61" Margin="0,4,0,0"
                         TickFrequency="1" IsSnapToTickEnabled="True" AutomationProperties.Name="Shanling M1 Plus volume"/>
+              </StackPanel>
+            </Border>
+            <Border x:Name="ShanlingPlayerCard" Style="{StaticResource Card}" Visibility="Collapsed">
+              <StackPanel>
+                <DockPanel>
+                  <Button DockPanel.Dock="Right" x:Name="ShanlingFavoriteButton" Click="ShanlingFavorite_Click" Padding="7,3"
+                          Style="{StaticResource SubtleButton}" ToolTip="Add to favorites"
+                          AutomationProperties.Name="Favorite the playing track">
+                    <TextBlock x:Name="ShanlingFavoriteIcon" Text="&#xE006;" FontFamily="{StaticResource IconFont}" FontSize="14"/>
+                  </Button>
+                  <TextBlock Text="Player" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                </DockPanel>
+                <TextBlock x:Name="ShanlingTrackText" Style="{StaticResource SecondaryText}" TextTrimming="CharacterEllipsis"
+                           Margin="0,2,0,8"/>
+                <TextBlock Text="Play mode" Style="{StaticResource FieldLabel}"/>
+                <ListBox x:Name="ShanlingModeChoice" AutomationProperties.Name="M1 Plus play mode">
+                  <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="4"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                  <ListBoxItem Content="In order" Tag="0" ToolTip="Play the list in order and stop"/>
+                  <ListBoxItem Content="Repeat all" Tag="3"/>
+                  <ListBoxItem Content="Repeat one" Tag="1"/>
+                  <ListBoxItem Content="Shuffle" Tag="2"/>
+                </ListBox>
+                <TextBlock Text="These control the M1 Plus's own player, for when it plays from its card rather than as a USB DAC."
+                           Style="{StaticResource SecondaryText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
               </StackPanel>
             </Border>
             <Border Style="{StaticResource Card}">
@@ -261,19 +331,40 @@
                 <CheckBox x:Name="RunAtStartupCheck" Content="Run DAC Control Center when I sign in to Windows"/>
                 <CheckBox x:Name="MinimizeToTrayCheck" Content="Minimize to the system tray"/>
                 <CheckBox x:Name="ShowOnDeviceCheck" Content="Show the window when a supported DAC connects"/>
+                <CheckBox x:Name="AlwaysShowTrayCheck" Content="Always show the tray icon"
+                          ToolTip="The tray icon's tooltip shows the format and volume of each DAC"/>
               </StackPanel>
             </Border>
             <Border Style="{StaticResource Card}">
               <StackPanel>
                 <TextBlock Text="System tray" Style="{StaticResource SectionTitle}" Margin="0,0,0,4"/>
-                <TextBlock Text="Use the tray menu to adjust either DAC, choose where volume keys go, or copy diagnostics."
-                           Style="{StaticResource SecondaryText}"/>
+                <TextBlock Text="Point at the tray icon to see each DAC's format and volume. Middle-click it to mute or unmute. Use the tray menu to adjust either DAC, switch headphone profile, choose where volume keys go, or copy diagnostics. Scroll over a volume slider to change it by 1, or by 5 with Ctrl."
+                           Style="{StaticResource SecondaryText}" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}">
+              <StackPanel>
+                <TextBlock Text="Uninstall" Style="{StaticResource SectionTitle}" Margin="0,0,0,4"/>
+                <TextBlock Text="Removes the app and its sign-in entry. You can choose to keep or delete saved profiles and settings."
+                           Style="{StaticResource SecondaryText}" TextWrapping="Wrap"/>
+                <Button Content="Uninstall DAC Control Center…" Click="Uninstall_Click" HorizontalAlignment="Left" Margin="0,8,0,0"/>
               </StackPanel>
             </Border>
           </StackPanel>
         </local:SmoothScrollViewer>
       </TabItem>
     </TabControl>
+
+    <!-- Song progress: a thin line on the status bar's top edge, from the M1 Plus player or the Windows media session. -->
+    <Border Grid.Row="2" x:Name="SongProgressTrack" Height="2" VerticalAlignment="Top" Panel.ZIndex="1"
+            Background="{DynamicResource Divider}" Visibility="Collapsed">
+      <Border x:Name="SongProgressFill" Background="{DynamicResource Accent}" HorizontalAlignment="Stretch"
+              RenderTransformOrigin="0,0.5">
+        <Border.RenderTransform>
+          <ScaleTransform x:Name="SongProgressScale" ScaleX="0"/>
+        </Border.RenderTransform>
+      </Border>
+    </Border>
 
     <!-- Status bar -->
     <Border Grid.Row="2" Background="{DynamicResource Chrome}" BorderBrush="{DynamicResource Divider}" BorderThickness="0,1,0,0"

@@ -51,7 +51,7 @@ internal sealed class Dc07Controller
 
     private static void SetVolumeVerified(HidDevice device, HidStream stream, int target)
     {
-        Write(device, stream, [1, 16, 239, (byte)target, (byte)target, 0, 0, 0]);
+        Write(device, stream, VolumePacket(target));
         Thread.Sleep(180);
         if (QueryVolume(device, stream) != target)
             throw new InvalidOperationException("Could not verify the lower hardware volume.");
@@ -60,27 +60,105 @@ internal sealed class Dc07Controller
     public Dc07State ApplyProfile(HeadphoneProfile profile)
     {
         if (profile.Filter is < 0 or > 4 || profile.Gain is < 0 or > 2 || profile.Balance is < 0 or > 20 ||
-            profile.VolumeLimit is < 1 or > 100) throw new InvalidDataException("The headphone profile contains invalid settings.");
+            profile.VolumeLimit is < 1 or > 100 || profile.Volume is < 0 or > 100 || profile.Spdif is < 0 or > 1)
+            throw new InvalidDataException("The headphone profile contains invalid settings.");
 
         var connection = Open();
         using var stream = connection.Stream;
         var current = ReadAll(connection.Device, stream, readFirmware: false);
-        int target = profile.Gain > current.Gain ? 0 : Math.Min(current.Volume, profile.VolumeLimit ?? 100);
-        if (target != current.Volume)
+        int spdif = profile.Spdif ?? current.Spdif;
+
+        if (profile.Volume is not int saved)
         {
-            SetVolumeVerified(connection.Device, stream, target);
-            current = current with { Volume = target };
+            // Profile saved by 9.8 without a volume: drop to 0 for a higher gain, else respect the limit.
+            int target = profile.Gain > current.Gain ? 0 : Math.Min(current.Volume, profile.VolumeLimit ?? 100);
+            if (target != current.Volume)
+            {
+                SetVolumeVerified(connection.Device, stream, target);
+                current = current with { Volume = target };
+            }
+            return ApplySettings(connection.Device, stream, current, profile.Filter, profile.HpFilter ? 1 : 0,
+                spdif, profile.Balance, profile.Gain, current.Rotation, current.HardwareKeys, current.ScreenTimeout);
         }
-        return ApplySettings(connection.Device, stream, current, profile.Filter, profile.HpFilter ? 1 : 0,
-            current.Spdif, profile.Balance, profile.Gain, current.Rotation, current.HardwareKeys, current.ScreenTimeout);
+
+        // Switch without a loud moment: the volume first drops to the lower of the current and the
+        // profile's level, then gain and the other settings change, then the volume eases up to the
+        // profile's level. Raising the gain never plays louder than either setup would on its own.
+        int finalVolume = Math.Min(saved, profile.VolumeLimit ?? 100);
+        int start = Math.Min(current.Volume, finalVolume);
+        if (start != current.Volume)
+        {
+            SetVolumeVerified(connection.Device, stream, start);
+            current = current with { Volume = start };
+        }
+        var state = ApplySettings(connection.Device, stream, current, profile.Filter, profile.HpFilter ? 1 : 0,
+            spdif, profile.Balance, profile.Gain, current.Rotation, current.HardwareKeys, current.ScreenTimeout);
+        RampVolume(connection.Device, stream, start, finalVolume);
+        return state with { Volume = finalVolume };
     }
 
+    // Raising the volume in one jump (unmuting, switching profile) is eased in over about 0.4 s
+    // so it doesn't hit at full level at once. Lowering is always immediate.
+    private const int RampSteps = 10;
+    private const int RampStepDelayMs = 40;
+
+    private static void RampVolume(HidDevice device, HidStream stream, int start, int target)
+    {
+        if (target <= start)
+        {
+            if (target != start) SetVolumeVerified(device, stream, target);
+            return;
+        }
+        int steps = Math.Min(RampSteps, target - start);
+        for (int index = 1; index <= steps; index++)
+        {
+            int value = start + (int)Math.Round((target - start) * index / (double)steps);
+            Write(device, stream, VolumePacket(value));
+            if (index < steps) Thread.Sleep(RampStepDelayMs);
+        }
+        Thread.Sleep(120);
+        if (QueryVolume(device, stream) != target)
+            throw new InvalidOperationException("Could not verify the DC07 volume after easing it up.");
+    }
+
+    /// <summary>
+    /// The DC07 Pro has no hardware mute: mute saves the volume and sets 0, unmute eases the
+    /// saved volume back in. Returns the new volume and, when muting, the volume to restore later.
+    /// </summary>
+    public (bool Muted, int Volume, int? SavedVolume) ToggleMute(int? savedVolume, int? volumeLimit)
+    {
+        var connection = Open();
+        using var stream = connection.Stream;
+        int current = QueryVolume(connection.Device, stream);
+        int limit = volumeLimit ?? 100;
+        if (current > 0)
+        {
+            SetVolumeVerified(connection.Device, stream, 0);
+            return (true, 0, Math.Min(current, limit));
+        }
+        int restored = Math.Clamp(savedVolume ?? DefaultUnmuteVolume, 1, limit);
+        RampVolume(connection.Device, stream, 0, restored);
+        return (false, restored, null);
+    }
+
+    private const int DefaultUnmuteVolume = 20;
+
+    private static byte[] VolumePacket(int value) => [1, 16, 239, (byte)value, (byte)value, 0, 0, 0];
+
+    /// <param name="volumeFirst">When set, the volume is lowered to this value (and verified) before
+    /// any other setting is written. Used when raising the gain so the louder gain never plays
+    /// at the old volume.</param>
     public Dc07State ApplySettings(int filter, int hp, int spdif, int balance, int gain,
-        int rotation, int hardwareKeys, int timeout)
+        int rotation, int hardwareKeys, int timeout, int? volumeFirst = null)
     {
         var connection = Open();
         using var stream = connection.Stream;
         var current = ReadAll(connection.Device, stream, readFirmware: false);
+        if (volumeFirst is int lowered && lowered < current.Volume)
+        {
+            SetVolumeVerified(connection.Device, stream, lowered);
+            current = current with { Volume = lowered };
+        }
         return ApplySettings(connection.Device, stream, current, filter, hp, spdif, balance, gain,
             rotation, hardwareKeys, timeout);
     }
@@ -98,6 +176,7 @@ internal sealed class Dc07Controller
         }
         if (current.Spdif != spdif || current.Balance != balance || current.Gain != gain)
         {
+            SetLog.Append($"audio spdif {current.Spdif}->{spdif} balance {current.Balance}->{balance} gain {current.Gain}->{gain}");
             Write(device, stream, [25, 48, 207, 0, (byte)spdif, (byte)balance, (byte)gain, 0]);
             Thread.Sleep(180);
             var response = QueryAudio(device, stream);
@@ -177,6 +256,7 @@ internal sealed class Dc07Controller
 
     private static Dc07State WriteAudio(HidDevice device, HidStream stream, int spdif, int balance, int gain)
     {
+        SetLog.Append($"audio (restore) spdif {spdif} balance {balance} gain {gain}");
         Write(device, stream, [25, 48, 207, 0, (byte)spdif, (byte)balance, (byte)gain, 0]);
         Thread.Sleep(250);
         var after = ReadAll(device, stream);
@@ -290,5 +370,34 @@ internal sealed class Dc07Controller
         report[0] = 0;
         Buffer.BlockCopy(packet, 0, report, 1, 8);
         stream.Write(report);
+    }
+}
+
+/// <summary>
+/// Notes each DC07 balance/gain/S/PDIF write in %LOCALAPPDATA%\DAC Control Center\dc07-sets.log
+/// (64 KB, one rollover), so an unexpected balance change can be traced to the write that caused it.
+/// </summary>
+internal static class SetLog
+{
+    private const long MaxBytes = 64 * 1024;
+    private static readonly object Gate = new();
+
+    private static string LogPath => System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DAC Control Center", "dc07-sets.log");
+
+    public static void Append(string message)
+    {
+        lock (Gate)
+        {
+            try
+            {
+                string path = LogPath;
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+                var info = new FileInfo(path);
+                if (info.Exists && info.Length > MaxBytes) File.Move(path, path + ".1", overwrite: true);
+                File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {message}{Environment.NewLine}");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* Logging is best effort. */ }
+        }
     }
 }

@@ -10,8 +10,11 @@ internal sealed record ShanlingState(
     int MaxVolume, int Volume, bool Muted, bool LineOut,
     string Title, string Artist, string Album,
     int Position, int Duration, int PlayStatus,
-    int QueueIndex, int QueueTotal, int PlayMode)
+    int QueueIndex, int QueueTotal, int PlayMode, int Favorite = 0)
 {
+    /// <summary>True while the M1 Plus's own player is playing (SyncLink play status 0).</summary>
+    public bool Playing => PlayStatus == 0 && Duration > 0;
+
     public string PlayModeLabel => PlayMode switch
     {
         0 => "Sequential",
@@ -30,6 +33,7 @@ internal static class ShanlingClient
     private const uint GetInfoReq = 779, GetInfoResp = 780;
     private const uint PlayControlReq = 787, PlayControlResp = 788, SeekReq = 790;
     private const uint GetStatusReq = 803, GetStatusResp = 804;
+    private const uint SetFavoriteReq = 1298;
 
     // Keep one authenticated SyncLink TCP session alive after Connect. The M1 Plus
     // is used in DAC mode, so this client deliberately sends volume commands only.
@@ -37,6 +41,10 @@ internal static class ShanlingClient
     private static SyncSession? _activeSession;
     private static string? _activeHost;
     private static VolumeData? _cachedVolume;
+    private static ShanlingState? _cachedPlayback;
+    // Some firmware may not answer the playback queries. After one failure on a session the
+    // client stops asking, so a missing answer never stalls volume control.
+    private static bool _playbackUnavailable;
 
     public static ShanlingState Refresh(string host)
     {
@@ -46,7 +54,80 @@ internal static class ShanlingClient
             {
                 EnsureSession(host);
                 _cachedVolume = _activeSession!.ReadVolumeState();
+                if (!_playbackUnavailable)
+                {
+                    try { _cachedPlayback = _activeSession.ReadState(); }
+                    catch (Exception ex) when (ex is TimeoutException or InvalidDataException)
+                    {
+                        _playbackUnavailable = true;
+                        _cachedPlayback = null;
+                    }
+                }
                 return ToUiState(_cachedVolume!);
+            }
+            catch
+            {
+                CloseSession();
+                throw;
+            }
+        }
+    }
+
+    /// <summary>Mute or unmute the player through SyncLink's own mute flag.</summary>
+    public static ShanlingState SetMute(string host, bool muted)
+    {
+        lock (SessionGate)
+        {
+            EnsureSession(host);
+            try
+            {
+                var current = _activeSession!.ReadVolumeState();
+                if (current.LineOut) throw new InvalidOperationException("M1 Plus is in Line Out mode; its player volume is fixed.");
+                byte[] nested = ProtoInt(1, current.Max).Concat(ProtoInt(2, current.Volume)).Concat(ProtoInt(3, muted ? 1 : 0)).ToArray();
+                _activeSession.Request(SetVolumeReq, ProtoBytes(1, nested), SetVolumeResp);
+                _cachedVolume = current with { Muted = muted };
+                return ToUiState(_cachedVolume);
+            }
+            catch
+            {
+                CloseSession();
+                throw;
+            }
+        }
+    }
+
+    /// <summary>Set the M1 Plus player's play mode: 0 sequential, 1 repeat one, 2 shuffle, 3 repeat all.</summary>
+    public static ShanlingState SetPlayMode(string host, int mode)
+    {
+        if (mode is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(mode));
+        return WithActiveSession(host, session =>
+        {
+            session.Request(SetModeReq, ProtoInt(1, mode), SetModeResp);
+            _cachedPlayback = (_cachedPlayback ?? session.ReadState()) with { PlayMode = mode };
+        });
+    }
+
+    /// <summary>Add the playing track to the M1 Plus favorites, or remove it.</summary>
+    public static ShanlingState ToggleFavorite(string host) => WithActiveSession(host, session =>
+    {
+        var state = session.ReadState();
+        int value = state.Favorite == 1 ? 0 : 1;
+        // The player answers with a favorite notification rather than a fixed response, so the
+        // new value is shown straight away and confirmed by the next periodic refresh.
+        session.Send(SetFavoriteReq, ProtoInt(1, value));
+        _cachedPlayback = state with { Favorite = value };
+    });
+
+    private static ShanlingState WithActiveSession(string host, Action<SyncSession> action)
+    {
+        lock (SessionGate)
+        {
+            EnsureSession(host);
+            try
+            {
+                action(_activeSession!);
+                _cachedVolume ??= _activeSession!.ReadVolumeState();
+                return ToUiState(_cachedVolume);
             }
             catch
             {
@@ -83,8 +164,9 @@ internal static class ShanlingClient
         }
     }
 
-    private static ShanlingState ToUiState(VolumeData v) =>
-        new(v.Max, v.Volume, v.Muted, v.LineOut, "", "", "", 0, 0, 0, 0, 0, 0);
+    private static ShanlingState ToUiState(VolumeData v) => _cachedPlayback is { } p
+        ? p with { MaxVolume = v.Max, Volume = v.Volume, Muted = v.Muted, LineOut = v.LineOut }
+        : new(v.Max, v.Volume, v.Muted, v.LineOut, "", "", "", 0, 0, 3, 0, 0, 0);
 
     private static void EnsureSession(string host)
     {
@@ -104,6 +186,8 @@ internal static class ShanlingClient
         _activeSession = null;
         _activeHost = null;
         _cachedVolume = null;
+        _cachedPlayback = null;
+        _playbackUnavailable = false;
     }
 
     public static ShanlingState Control(string host, string action) => WithSession(host, session =>
@@ -173,7 +257,7 @@ internal static class ShanlingClient
             return new ShanlingState(
                 volume.Max, volume.Volume, volume.Muted, volume.LineOut,
                 info.Title, info.Artist, info.Album, info.Position, info.Duration,
-                GetInt(status, 1), GetInt(status, 2), GetInt(status, 3), GetInt(mode, 1));
+                GetInt(status, 1), GetInt(status, 2), GetInt(status, 3), GetInt(mode, 1), info.Favorite);
         }
 
         public byte[] Request(uint command, byte[] payload, uint response)
@@ -234,7 +318,7 @@ internal static class ShanlingClient
     }
 
     private sealed record VolumeData(int Max, int Volume, bool Muted, bool LineOut);
-    private sealed record PlaybackData(string Title, string Artist, string Album, int Position, int Duration);
+    private sealed record PlaybackData(string Title, string Artist, string Album, int Position, int Duration, int Favorite);
 
     private static VolumeData ParseVolume(byte[] payload)
     {
@@ -250,7 +334,9 @@ internal static class ShanlingClient
         if (fields.TryGetValue(1, out var nested) && nested.LastOrDefault() is byte[] bytes)
             fields = ParseFields(bytes);
         return new PlaybackData(GetString(fields, 4), GetString(fields, 5), GetString(fields, 6),
-            GetInt(fields, 15), GetInt(fields, 16));
+            GetInt(fields, 15),
+            GetInt(fields, 16) is > 0 and var duration ? duration : Math.Max(0, GetInt(fields, 11) - GetInt(fields, 10)),
+            GetInt(fields, 19));
     }
 
     private static Dictionary<int, List<object>> ParseFields(byte[] data)
