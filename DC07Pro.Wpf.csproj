@@ -1,14 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <AssemblyName>DAC Control Center</AssemblyName>
-    <Version>9.8.0</Version>
+    <Version>9.9.0</Version>
     <ApplicationIcon>Assets\DAC-Control-Center.ico</ApplicationIcon>
     <RootNamespace>DC07Pro.Wpf</RootNamespace>
   </PropertyGroup>

@@ -1,0 +1,15 @@
+root = true
+
+[*]
+end_of_line = lf
+charset = utf-8
+insert_final_newline = true
+
+[*.{cs,xaml,csproj}]
+indent_style = space
+
+[*.cs]
+indent_size = 4
+
+[*.{xaml,csproj}]
+indent_size = 2
