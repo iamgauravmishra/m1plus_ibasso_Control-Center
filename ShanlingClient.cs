@@ -42,9 +42,13 @@ internal static class ShanlingClient
     private static string? _activeHost;
     private static VolumeData? _cachedVolume;
     private static ShanlingState? _cachedPlayback;
-    // Some firmware may not answer the playback queries. After one failure on a session the
-    // client stops asking, so a missing answer never stalls volume control.
-    private static bool _playbackUnavailable;
+    // Some firmware may not answer the playback queries. After one unanswered query the client
+    // stops asking that player for a while, so a missing answer never stalls volume control.
+    // This survives reconnects: the session is reopened after a timeout, and asking again at
+    // once would time out again.
+    private static string? _playbackUnavailableHost;
+    private static DateTime _playbackRetryAtUtc;
+    private static readonly TimeSpan PlaybackRetryAfter = TimeSpan.FromMinutes(10);
 
     public static ShanlingState Refresh(string host)
     {
@@ -54,13 +58,22 @@ internal static class ShanlingClient
             {
                 EnsureSession(host);
                 _cachedVolume = _activeSession!.ReadVolumeState();
-                if (!_playbackUnavailable)
+                if (_playbackUnavailableHost != host || DateTime.UtcNow >= _playbackRetryAtUtc)
                 {
-                    try { _cachedPlayback = _activeSession.ReadState(); }
-                    catch (Exception ex) when (ex is TimeoutException or InvalidDataException)
+                    try
                     {
-                        _playbackUnavailable = true;
-                        _cachedPlayback = null;
+                        _cachedPlayback = _activeSession.ReadPlayback(_cachedVolume);
+                        _playbackUnavailableHost = null;
+                    }
+                    catch (Exception ex) when (IsNoAnswer(ex))
+                    {
+                        // A timed-out read leaves the stream mid-frame, so start a fresh session
+                        // for volume control and stop asking this player for playback for a while.
+                        CloseSession();
+                        _playbackUnavailableHost = host;
+                        _playbackRetryAtUtc = DateTime.UtcNow + PlaybackRetryAfter;
+                        EnsureSession(host);
+                        _cachedVolume = _activeSession!.ReadVolumeState();
                     }
                 }
                 return ToUiState(_cachedVolume!);
@@ -72,6 +85,10 @@ internal static class ShanlingClient
             }
         }
     }
+
+    // NetworkStream reports a receive timeout as an IOException wrapping a SocketException.
+    private static bool IsNoAnswer(Exception ex) => ex is TimeoutException or InvalidDataException ||
+        ex is IOException { InnerException: SocketException { SocketErrorCode: SocketError.TimedOut } };
 
     /// <summary>Mute or unmute the player through SyncLink's own mute flag.</summary>
     public static ShanlingState SetMute(string host, bool muted)
@@ -187,7 +204,6 @@ internal static class ShanlingClient
         _activeHost = null;
         _cachedVolume = null;
         _cachedPlayback = null;
-        _playbackUnavailable = false;
     }
 
     public static ShanlingState Control(string host, string action) => WithSession(host, session =>
@@ -248,9 +264,10 @@ internal static class ShanlingClient
 
         public VolumeData ReadVolumeState() => ParseVolume(Request(GetVolumeReq, [], GetVolumeResp));
 
-        public ShanlingState ReadState()
+        public ShanlingState ReadState() => ReadPlayback(ReadVolumeState());
+
+        public ShanlingState ReadPlayback(VolumeData volume)
         {
-            var volume = ParseVolume(Request(GetVolumeReq, [], GetVolumeResp));
             var info = ParsePlayback(Request(GetInfoReq, [], GetInfoResp));
             var status = ParseFields(Request(GetStatusReq, [], GetStatusResp));
             var mode = ParseFields(Request(GetModeReq, [], GetModeResp));

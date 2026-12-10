@@ -82,6 +82,12 @@ public partial class MainWindow : Window
     // After an exclusive-mode probe finds a DAC free, it is not probed again for the same track,
     // so a DAC that is not the one playing is not opened over and over.
     private string? _dc07FreeProbeKey, _shanlingFreeProbeKey;
+    // The exclusive probe waits until a track has been playing for a few seconds: right after a
+    // track change an exclusive-mode player may be reopening the DAC (for a new sample rate), and
+    // a probe at that moment could take the DAC first and make the player fail with "in use".
+    private string _probeMediaKey = "";
+    private DateTime _probeMediaSinceUtc;
+    private static readonly TimeSpan ProbeSettle = TimeSpan.FromSeconds(3);
 
     public MainWindow()
     {
@@ -183,7 +189,12 @@ public partial class MainWindow : Window
         });
         _progressTimer.Tick += (_, _) => UpdateSongProgress();
         _signalTimer.Tick += async (_, _) => await RefreshSignalAsync();
-        _signalSoonTimer.Tick += async (_, _) => { _signalSoonTimer.Stop(); await RefreshSignalAsync(); };
+        _signalSoonTimer.Tick += async (_, _) =>
+        {
+            _signalSoonTimer.Stop();
+            _signalSoonTimer.Interval = TimeSpan.FromMilliseconds(600);
+            await RefreshSignalAsync();
+        };
         _saveTimer.Tick += (_, _) => SaveSettings();
         _dc07ApplyTimer.Tick += async (_, _) => { _dc07ApplyTimer.Stop(); await ApplyDc07ChangesAsync(); };
         _dc07VolumeTimer.Tick += async (_, _) => { _dc07VolumeTimer.Stop(); await ApplyDc07VolumeFastAsync(); };
@@ -494,7 +505,8 @@ public partial class MainWindow : Window
         if (!_dc07Present || _applyingProfile || FilterCombo.SelectedIndex < 0 || GainCombo.SelectedIndex < 0) return;
         var profile = new HeadphoneProfile(name, FilterCombo.SelectedIndex, HpFilterCheck.IsChecked == true,
             GainCombo.SelectedIndex, (int)BalanceSlider.Value, limit,
-            Volume: Math.Min((int)VolumeSlider.Value, limit ?? 100), Spdif: SpdifCheck.IsChecked == true ? 1 : 0);
+            // While muted the slider reads 0; save the volume that unmute would restore instead.
+            Volume: Math.Min(IsDc07Muted ? _settings.Dc07MutedVolume ?? 0 : (int)VolumeSlider.Value, limit ?? 100), Spdif: SpdifCheck.IsChecked == true ? 1 : 0);
         var profiles = (_settings.Dc07Profiles ?? []).Where(p => !string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase))
             .Append(profile).OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToArray();
         _settings = _settings with { Dc07Profiles = profiles };
@@ -1185,8 +1197,22 @@ public partial class MainWindow : Window
             bool playing = media?.Playing == true;
             string mediaKey = media is null ? "" : $"{media.AppId}|{media.Title}|{media.Artist}|{media.Playing}";
             bool checkDc = _dc07Present, checkSh = _shanlingUsbPresent;
-            bool probeDc = playing && _dc07FreeProbeKey != mediaKey;
-            bool probeSh = playing && _shanlingFreeProbeKey != mediaKey;
+            if (mediaKey != _probeMediaKey)
+            {
+                _probeMediaKey = mediaKey;
+                _probeMediaSinceUtc = DateTime.UtcNow;
+            }
+            var settleLeft = _probeMediaSinceUtc + ProbeSettle - DateTime.UtcNow;
+            bool settled = settleLeft <= TimeSpan.Zero;
+            bool probeDc = playing && settled && _dc07FreeProbeKey != mediaKey;
+            bool probeSh = playing && settled && _shanlingFreeProbeKey != mediaKey;
+            if (playing && !settled)
+            {
+                // Check again once the track has settled, rather than waiting for the 10 s timer.
+                _signalSoonTimer.Stop();
+                _signalSoonTimer.Interval = settleLeft + TimeSpan.FromMilliseconds(100);
+                _signalSoonTimer.Start();
+            }
 
             var (dc, sh) = await Task.Run(() => (
                 checkDc ? SignalPath.Check("VID_2FC6&PID_F0B7", ["DC07"], probeDc) : null,
