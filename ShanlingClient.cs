@@ -46,10 +46,6 @@ internal static class ShanlingClient
     internal const int DefaultPort = 1751;
     private const uint GetStatusReq = 803, GetStatusResp = 804;
     private const uint SetFavoriteReq = 1298;
-    // Channel balance (SlSetting.Balance in the Synoc Music app): a signed int in field 1,
-    // -12 (left) to 12 (right), 0 centre. Not yet seen on a real M1 Plus.
-    private const uint SetBalanceReq = 1546, SetBalanceResp = 1547, GetBalanceReq = 1548, GetBalanceResp = 1549;
-    internal const int BalanceLimit = 12;
 
     // Keep one authenticated SyncLink TCP session alive after Connect, over the USB DAC's
     // network or Wi-Fi alone. Every call takes SessionGate, so requests never interleave.
@@ -150,59 +146,6 @@ internal static class ShanlingClient
         session.Send(SetFavoriteReq, ProtoInt(1, value));
         _cachedPlayback = state with { Favorite = value };
     });
-
-    /// <summary>
-    /// The player's channel balance, -12 (left) to 12 (right), or null when the player doesn't
-    /// answer, so the app can leave the balance control hidden for players without one.
-    /// </summary>
-    public static int? ReadBalance(string host)
-    {
-        lock (SessionGate)
-        {
-            EnsureSession(host);
-            try
-            {
-                return ParseBalance(_activeSession!.Request(GetBalanceReq, [], GetBalanceResp, TimeSpan.FromSeconds(3)));
-            }
-            catch (Exception ex) when (IsNoAnswer(ex))
-            {
-                // A timed-out read leaves the stream mid-frame: start over on the next request.
-                CloseSession();
-                return null;
-            }
-            catch
-            {
-                CloseSession();
-                throw;
-            }
-        }
-    }
-
-    /// <summary>Set the channel balance, then read it back so the app shows what the player kept.</summary>
-    public static int SetBalance(string host, int value)
-    {
-        value = Math.Clamp(value, -BalanceLimit, BalanceLimit);
-        lock (SessionGate)
-        {
-            EnsureSession(host);
-            try
-            {
-                _activeSession!.Request(SetBalanceReq, ProtoInt(1, value), SetBalanceResp);
-                return ParseBalance(_activeSession.Request(GetBalanceReq, [], GetBalanceResp));
-            }
-            catch
-            {
-                CloseSession();
-                throw;
-            }
-        }
-    }
-
-    // An empty message means 0. Negative values arrive as 64-bit sign-extended varints.
-    private static int ParseBalance(byte[] payload) =>
-        ParseFields(payload).TryGetValue(1, out var values) && values.LastOrDefault() is ulong n
-            ? (int)Math.Clamp((long)n, -BalanceLimit, BalanceLimit)
-            : 0;
 
     private static ShanlingState WithActiveSession(string host, Action<SyncSession> action)
     {

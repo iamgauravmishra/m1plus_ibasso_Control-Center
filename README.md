@@ -16,7 +16,6 @@ New in 9.10:
 - **Music browser** (Browse music): All, Hi-res, Favorites and Recent, 50 songs at a time while scrolling. Click a song (or press Enter) to play it; the playing song is highlighted. **Search** by title, artist or album, in any order, ignoring accents and capitals. SyncLink has no search request, so a search loads the rest of the list and filters it.
 - **New signal card:** the format in large type, a verdict pill (✓ Bit-perfect, ! Mixed, ! Altered, Shared, Idle), and the path the music takes, player → Windows mixer (diamond) or Exclusive (ring) → DAC. The path is in the accent colour while the bits are untouched and turns red from the mixer when they change, with the reason under it ("Mixing", "Soft volume 80%"). Pulses flow along it while music plays, faster at higher rates. Idle shows the card dimmed.
 - The DC07 Pro **balance slider fills from the middle**: empty at center, growing left towards L10 or right towards R10, with a tick marking center.
-- **M1 Plus balance** (new, untested on a real player): when the M1 Plus answers SyncLink's balance query, its card shows a balance slider from L12 to R12 that also fills from the middle. Each change is read back from the player. Players that don't answer keep the card as it was.
 - **DC07 Pro balance stays put** on gain, S/PDIF and profile changes: those writes always send the balance you chose, every write is read back and re-sent up to 3 times, and a balance the DAC lost is put back. Each attempt is logged with the values before, sent and read back.
 
 New in 9.9:

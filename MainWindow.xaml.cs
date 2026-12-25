@@ -44,8 +44,6 @@ public partial class MainWindow : Window
     private string? _shanlingHost;
     private int _dc07SettingsRevision;
     private int _shanlingVolumeRevision;
-    private readonly DispatcherTimer _shanlingBalanceTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
-    private int _shanlingBalanceRevision;
     private bool _closing;
     private bool _applyingProfile;
     private DateTime _lastDc07VolumeReadUtc = DateTime.MinValue;
@@ -183,16 +181,6 @@ public partial class MainWindow : Window
                 if (!_shanlingApplyTimer.IsEnabled) _shanlingApplyTimer.Start();
             }
         };
-        ShanlingBalanceSlider.ValueChanged += (_, _) =>
-        {
-            ShanlingBalanceValue.Text = FormatShanlingBalance((int)ShanlingBalanceSlider.Value);
-            if (!_updatingUi && _shanlingConnected)
-            {
-                _shanlingBalanceRevision++;
-                _shanlingBalanceTimer.Stop();
-                _shanlingBalanceTimer.Start();
-            }
-        };
         LibraryList.ItemsSource = _libraryView;
         LibraryList.PreviewMouseLeftButtonUp += LibraryList_Click;
         LibraryList.KeyDown += (_, e) =>
@@ -233,7 +221,7 @@ public partial class MainWindow : Window
             if (_updatingUi || ShanlingModeChoice.SelectedItem is not ListBoxItem { Tag: string tag }) return;
             _ = RunShanlingActionAsync(ip => ShanlingClient.SetPlayMode(ip, int.Parse(tag)), "Play mode changed");
         };
-        foreach (var slider in new[] { VolumeSlider, BalanceSlider, ShanlingVolumeSlider, ShanlingBalanceSlider })
+        foreach (var slider in new[] { VolumeSlider, BalanceSlider, ShanlingVolumeSlider })
             slider.PreviewMouseLeftButtonDown += GuardSliderPress;
         VolumeSlider.PreviewMouseWheel += VolumeSlider_MouseWheel;
         ShanlingVolumeSlider.PreviewMouseWheel += VolumeSlider_MouseWheel;
@@ -266,7 +254,6 @@ public partial class MainWindow : Window
         _dc07ApplyTimer.Tick += async (_, _) => { _dc07ApplyTimer.Stop(); await ApplyDc07ChangesAsync(); };
         _dc07VolumeTimer.Tick += async (_, _) => { _dc07VolumeTimer.Stop(); await ApplyDc07VolumeFastAsync(); };
         _shanlingApplyTimer.Tick += async (_, _) => { _shanlingApplyTimer.Stop(); await ApplyShanlingVolumeAsync(); };
-        _shanlingBalanceTimer.Tick += async (_, _) => { _shanlingBalanceTimer.Stop(); await ApplyShanlingBalanceAsync(); };
         _deviceDetectTimer.Tick += async (_, _) => await DetectDevicesAsync();
         _deviceChangeTimer.Tick += async (_, _) =>
         {
@@ -508,65 +495,6 @@ public partial class MainWindow : Window
     private void CenterBalance_Click(object sender, RoutedEventArgs e)
     {
         BalanceSlider.Value = 10;
-    }
-
-    private static string FormatShanlingBalance(int balance) => balance switch
-    {
-        < 0 => $"{-balance} left",
-        > 0 => $"{balance} right",
-        _ => "Center"
-    };
-
-    private void CenterShanlingBalance_Click(object sender, RoutedEventArgs e)
-    {
-        ShanlingBalanceSlider.Value = 0;
-    }
-
-    /// <summary>Ask the player for its balance once per connection; show the control only if it answers.</summary>
-    private async Task LoadShanlingBalanceAsync(string ip)
-    {
-        int? balance;
-        try { balance = await Task.Run(() => ShanlingClient.ReadBalance(ip)); }
-        catch (SyncLinkEndedException ex) { MarkShanlingTakenOver(ex); return; }
-        catch { balance = null; }
-        if (_closing || !_shanlingConnected || _shanlingHost != ip) return;
-        if (balance is not int value)
-        {
-            ShanlingBalancePanel.Visibility = Visibility.Collapsed;
-            return;
-        }
-        ShowShanlingBalance(value);
-        ShanlingBalancePanel.Visibility = Visibility.Visible;
-    }
-
-    private void ShowShanlingBalance(int value)
-    {
-        _updatingUi = true;
-        try { ShanlingBalanceSlider.Value = value; }
-        finally { _updatingUi = false; }
-        ShanlingBalanceValue.Text = FormatShanlingBalance(value);
-    }
-
-    private async Task ApplyShanlingBalanceAsync()
-    {
-        if (_closing || !_shanlingConnected || _shanlingHost is not string ip) return;
-        // Volume and balance share one session; wait for a volume change to finish first.
-        if (!await _shanlingApplyLock.WaitAsync(0)) { _shanlingBalanceTimer.Start(); return; }
-        int revision = _shanlingBalanceRevision;
-        int value = (int)ShanlingBalanceSlider.Value;
-        try
-        {
-            ShanlingStatusText.Text = $"Setting balance to {FormatShanlingBalance(value).ToLowerInvariant()}…";
-            int kept = await Task.Run(() => ShanlingClient.SetBalance(ip, value));
-            if (_closing || _shanlingHost != ip) return;
-            if (revision == _shanlingBalanceRevision) ShowShanlingBalance(kept);
-            ShanlingStatusText.Text = kept == value
-                ? $"Connected · balance {FormatShanlingBalance(kept).ToLowerInvariant()}"
-                : $"The player kept balance at {FormatShanlingBalance(kept).ToLowerInvariant()}";
-        }
-        catch (SyncLinkEndedException ex) { MarkShanlingTakenOver(ex); }
-        catch (Exception ex) { SetShanlingDisconnected($"Balance update failed · {ex.Message}"); }
-        finally { _shanlingApplyLock.Release(); }
     }
 
     private static void UpdateStartupRegistration(bool enabled)
@@ -946,7 +874,6 @@ public partial class MainWindow : Window
             }
             UpdateShanlingPlayer(state);
             UpdateShanlingStatus();
-            if (!wasReady) _ = LoadShanlingBalanceAsync(ip);
         }
         catch (SyncLinkEndedException ex) { MarkShanlingTakenOver(ex); }
         catch (Exception ex)
@@ -1014,9 +941,6 @@ public partial class MainWindow : Window
         if (!keepHost) _shanlingHost = null;
         _shanlingVolumeRevision++;
         _shanlingApplyTimer.Stop();
-        _shanlingBalanceTimer.Stop();
-        _shanlingBalanceRevision++;
-        ShanlingBalancePanel.Visibility = Visibility.Collapsed;
         ShanlingVolumeSlider.IsEnabled = false;
         ShanlingVolumeValue.Text = "—";
         ShanlingStatusText.Text = message;
