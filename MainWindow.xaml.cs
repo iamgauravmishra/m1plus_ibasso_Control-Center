@@ -644,7 +644,9 @@ public partial class MainWindow : Window
         int filter = FilterCombo.SelectedIndex;
         int hp = HpFilterCheck.IsChecked == true ? 1 : 0;
         int gain = GainCombo.SelectedIndex is >= 0 and <= 2 ? GainCombo.SelectedIndex : 1;
-        int balance = (int)BalanceSlider.Value;
+        // The balance chosen with the slider or a profile, never a stale copy: gain and S/PDIF
+        // share the DAC packet with balance, so every change here rewrites the balance too.
+        int balance = _settings.Dc07Balance is >= 0 and <= 20 ? _settings.Dc07Balance.Value : (int)BalanceSlider.Value;
         int spdif = SpdifCheck.IsChecked == true ? 1 : 0;
         int rotation = RotationCheck.IsChecked == true ? 1 : 0;
         int keys = HardwareKeysCheck.IsChecked == true ? 1 : 0;
@@ -850,8 +852,11 @@ public partial class MainWindow : Window
                 try
                 {
                     int? volumeLimit = CurrentVolumeLimit();
-                    var (volume, limited) = await Task.Run(() => _controller.ReadVolume(volumeLimit));
+                    int? savedBalance = _settings.Dc07Balance;
+                    var (volume, limited, balanceRestored) = await Task.Run(() => _controller.ReadVolume(volumeLimit, savedBalance));
                     if (limited && !_closing) StatusText.Text = $"DC07 Pro volume lowered to the app limit of {volumeLimit}";
+                    else if (balanceRestored && !_closing && savedBalance is int restoredTo)
+                        StatusText.Text = $"The DC07 Pro lost its balance; restored to {Dc07Controller.BalanceName(restoredTo)}";
                     if (_closing || !_dc07Present || _dc07VolumeTimer.IsEnabled || VolumeSlider.IsMouseCaptureWithin) return;
                     _updatingUi = true;
                     try
