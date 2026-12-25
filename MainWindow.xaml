@@ -103,7 +103,7 @@
                       <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="L" Style="{StaticResource SecondaryText}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                    <Slider Grid.Column="1" x:Name="BalanceSlider" Minimum="0" Maximum="20" Value="10" TickFrequency="1"
+                    <local:CenterFillSlider Grid.Column="1" x:Name="BalanceSlider" Center="10" Minimum="0" Maximum="20" Value="10" TickFrequency="1"
                             IsSnapToTickEnabled="True" AutomationProperties.Name="DC07 Pro channel balance"/>
                     <TextBlock Grid.Column="2" Text="R" Style="{StaticResource SecondaryText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                   </Grid>

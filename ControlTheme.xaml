@@ -341,6 +341,63 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <!-- Balance slider: the track is neutral and the accent fill runs from the centre to the thumb
+       (positioned by CenterFillSlider), so center shows as empty rather than half full. -->
+  <Style x:Key="CenterFillSlider" TargetType="Slider" BasedOn="{StaticResource {x:Type Slider}}">
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Slider">
+          <Grid x:Name="Root" Background="Transparent">
+            <Border Height="4" CornerRadius="2" VerticalAlignment="Center" Background="{DynamicResource Stroke}"/>
+            <!-- Centre tick, so "center" can be seen with the thumb away from it. -->
+            <Border Width="2" Height="10" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="{DynamicResource Muted}" Opacity=".6"/>
+            <Border x:Name="PART_CenterFill" Height="4" CornerRadius="2" HorizontalAlignment="Left"
+                    VerticalAlignment="Center" Width="0" Background="{DynamicResource Accent}"/>
+            <Track x:Name="PART_Track" Height="24" VerticalAlignment="Center">
+              <Track.DecreaseRepeatButton>
+                <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Style="{StaticResource TrackButton}"
+                              Background="Transparent"/>
+              </Track.DecreaseRepeatButton>
+              <Track.IncreaseRepeatButton>
+                <RepeatButton Command="{x:Static Slider.IncreaseLarge}" Style="{StaticResource TrackButton}"
+                              Background="Transparent"/>
+              </Track.IncreaseRepeatButton>
+              <Track.Thumb>
+                <Thumb Width="20" Height="24">
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Grid Background="Transparent">
+                        <Ellipse Width="20" Height="20" Fill="{DynamicResource Panel}" Stroke="{DynamicResource Stroke}"
+                                 StrokeThickness="1" VerticalAlignment="Center"/>
+                        <Ellipse x:Name="Knob" Width="10" Height="10" Fill="{DynamicResource Accent}"
+                                 VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                      </Grid>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="Knob" Property="Width" Value="13"/>
+                          <Setter TargetName="Knob" Property="Height" Value="13"/>
+                        </Trigger>
+                        <Trigger Property="IsDragging" Value="True">
+                          <Setter TargetName="Knob" Property="Width" Value="8"/>
+                          <Setter TargetName="Knob" Property="Height" Value="8"/>
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Root" Property="Opacity" Value=".42"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <!-- A scrolling list of songs: flat rows, left aligned, accent on hover and keyboard focus. -->
   <Style x:Key="SongList" TargetType="ListBox">
     <Setter Property="Background" Value="Transparent"/>
