@@ -67,18 +67,7 @@
               <TextBlock Grid.Column="1" x:Name="FirmwareText" Text="FPGA —" VerticalAlignment="Bottom"
                          Style="{StaticResource SecondaryText}" Margin="12,0,0,0"/>
             </Grid>
-            <Border x:Name="Dc07SignalCard" Style="{StaticResource Card}" Visibility="Collapsed">
-              <StackPanel>
-                <DockPanel>
-                  <TextBlock DockPanel.Dock="Right" x:Name="Dc07SignalFormat" Style="{StaticResource ValueText}"
-                             TextAlignment="Right" Margin="12,0,0,0"/>
-                  <TextBlock Text="Signal" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
-                </DockPanel>
-                <TextBlock x:Name="Dc07SignalHeadline" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                <TextBlock x:Name="Dc07SignalNotes" Style="{StaticResource SecondaryText}" TextWrapping="Wrap" Margin="0,2,0,0"
-                           Visibility="Collapsed"/>
-              </StackPanel>
-            </Border>
+            <local:SignalCard x:Name="Dc07SignalCard" DacName="DC07 Pro" Visibility="Collapsed"/>
             <StackPanel x:Name="Dc07Controls" IsEnabled="False">
               <Border Style="{StaticResource Card}">
                 <StackPanel>
@@ -231,18 +220,7 @@
             <TextBlock Text="Shanling M1 Plus" Style="{StaticResource PageTitle}"/>
             <TextBlock x:Name="ShanlingStatusText" Text="Waiting for USB audio and SyncLink"
                        Style="{StaticResource SecondaryText}" Margin="0,2,0,10"/>
-            <Border x:Name="ShanlingSignalCard" Style="{StaticResource Card}" Visibility="Collapsed">
-              <StackPanel>
-                <DockPanel>
-                  <TextBlock DockPanel.Dock="Right" x:Name="ShanlingSignalFormat" Style="{StaticResource ValueText}"
-                             TextAlignment="Right" Margin="12,0,0,0"/>
-                  <TextBlock Text="Signal" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
-                </DockPanel>
-                <TextBlock x:Name="ShanlingSignalHeadline" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                <TextBlock x:Name="ShanlingSignalNotes" Style="{StaticResource SecondaryText}" TextWrapping="Wrap" Margin="0,2,0,0"
-                           Visibility="Collapsed"/>
-              </StackPanel>
-            </Border>
+            <local:SignalCard x:Name="ShanlingSignalCard" DacName="M1 Plus" Visibility="Collapsed"/>
             <Border Style="{StaticResource Card}">
               <StackPanel>
                 <DockPanel>
@@ -263,6 +241,7 @@
                         TickFrequency="1" IsSnapToTickEnabled="True" AutomationProperties.Name="Shanling M1 Plus volume"/>
               </StackPanel>
             </Border>
+            <!-- Now Playing: the M1 Plus's own player, over the USB DAC's network or Wi-Fi alone. -->
             <Border x:Name="ShanlingPlayerCard" Style="{StaticResource Card}" Visibility="Collapsed">
               <StackPanel>
                 <DockPanel>
@@ -271,11 +250,51 @@
                           AutomationProperties.Name="Favorite the playing track">
                     <TextBlock x:Name="ShanlingFavoriteIcon" Text="&#xE006;" FontFamily="{StaticResource IconFont}" FontSize="14"/>
                   </Button>
-                  <TextBlock Text="Player" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                  <TextBlock Text="Now playing" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
                 </DockPanel>
-                <TextBlock x:Name="ShanlingTrackText" Style="{StaticResource SecondaryText}" TextTrimming="CharacterEllipsis"
-                           Margin="0,2,0,8"/>
-                <TextBlock Text="Play mode" Style="{StaticResource FieldLabel}"/>
+                <TextBlock x:Name="ShanlingTitleText" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                           Margin="0,4,0,0" Text="Nothing playing"/>
+                <TextBlock x:Name="ShanlingArtistText" Style="{StaticResource SecondaryText}" TextTrimming="CharacterEllipsis"/>
+                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                  <Border x:Name="ShanlingQualityTag" Background="{DynamicResource AccentTint}" CornerRadius="3" Padding="5,1"
+                          Margin="0,0,6,0" VerticalAlignment="Center" Visibility="Collapsed">
+                    <TextBlock x:Name="ShanlingQualityTagText" Text="HI-RES" FontSize="10" FontWeight="Bold"
+                               Foreground="{DynamicResource Accent}"/>
+                  </Border>
+                  <TextBlock x:Name="ShanlingQualityText" Style="{StaticResource SecondaryText}" VerticalAlignment="Center"/>
+                </StackPanel>
+                <Grid Margin="0,6,0,0">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock x:Name="ShanlingElapsedText" Text="0:00" Style="{StaticResource SecondaryText}"
+                             VerticalAlignment="Center" MinWidth="36"/>
+                  <Slider Grid.Column="1" x:Name="ShanlingSeekSlider" Minimum="0" Maximum="1" Margin="6,0"
+                          IsMoveToPointEnabled="True" AutomationProperties.Name="Position in the track"/>
+                  <TextBlock Grid.Column="2" x:Name="ShanlingDurationText" Text="0:00" Style="{StaticResource SecondaryText}"
+                             VerticalAlignment="Center" MinWidth="36" TextAlignment="Right"/>
+                </Grid>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,2,0,8">
+                  <Button Click="ShanlingPrevious_Click" Style="{StaticResource SubtleButton}" Padding="10,5" ToolTip="Previous"
+                          AutomationProperties.Name="Previous track">
+                    <TextBlock Text="&#xE892;" FontFamily="{StaticResource IconFont}" FontSize="16"/>
+                  </Button>
+                  <Button Click="ShanlingPlayPause_Click" Style="{StaticResource SubtleButton}" Padding="12,5" Margin="8,0"
+                          ToolTip="Play or pause" AutomationProperties.Name="Play or pause">
+                    <TextBlock x:Name="ShanlingPlayIcon" Text="&#xE768;" FontFamily="{StaticResource IconFont}" FontSize="20"/>
+                  </Button>
+                  <Button Click="ShanlingNext_Click" Style="{StaticResource SubtleButton}" Padding="10,5" ToolTip="Next"
+                          AutomationProperties.Name="Next track">
+                    <TextBlock Text="&#xE893;" FontFamily="{StaticResource IconFont}" FontSize="16"/>
+                  </Button>
+                </StackPanel>
+                <DockPanel>
+                  <TextBlock DockPanel.Dock="Right" x:Name="ShanlingQueueText" Style="{StaticResource SecondaryText}"
+                             VerticalAlignment="Bottom" Margin="8,0,0,4"/>
+                  <TextBlock Text="Play mode" Style="{StaticResource FieldLabel}"/>
+                </DockPanel>
                 <ListBox x:Name="ShanlingModeChoice" AutomationProperties.Name="M1 Plus play mode">
                   <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="4"/></ItemsPanelTemplate></ListBox.ItemsPanel>
                   <ListBoxItem Content="In order" Tag="0" ToolTip="Play the list in order and stop"/>
@@ -283,25 +302,74 @@
                   <ListBoxItem Content="Repeat one" Tag="1"/>
                   <ListBoxItem Content="Shuffle" Tag="2"/>
                 </ListBox>
-                <TextBlock Text="These control the M1 Plus's own player, for when it plays from its card rather than as a USB DAC."
-                           Style="{StaticResource SecondaryText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                <Button x:Name="LibraryToggle" Content="Browse music" Click="LibraryToggle_Click" Margin="0,10,0,0"
+                        HorizontalAlignment="Left" ToolTip="List the songs on the M1 Plus and play one"/>
               </StackPanel>
             </Border>
+
+            <!-- Music browser: the player's lists, 50 songs at a time, searchable. -->
+            <Border x:Name="LibraryCard" Style="{StaticResource Card}" Visibility="Collapsed">
+              <StackPanel>
+                <TextBlock Text="Music on the M1 Plus" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
+                <ListBox x:Name="LibraryCategoryChoice" SelectedIndex="0" AutomationProperties.Name="Music list">
+                  <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="4"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                  <ListBoxItem Content="All" Tag="all"/>
+                  <ListBoxItem Content="Hi-res" Tag="hires"/>
+                  <ListBoxItem Content="Favorites" Tag="favorites"/>
+                  <ListBoxItem Content="Recent" Tag="recent"/>
+                </ListBox>
+                <Grid Margin="0,8,0,0">
+                  <TextBox x:Name="LibrarySearchText" AutomationProperties.Name="Search title, artist or album"/>
+                  <TextBlock x:Name="LibrarySearchHint" Text="Search title, artist or album" IsHitTestVisible="False"
+                             Style="{StaticResource SecondaryText}" Margin="9,0,0,0" VerticalAlignment="Center"/>
+                </Grid>
+                <ListBox x:Name="LibraryList" Height="300" Margin="0,8,0,0" Style="{StaticResource SongList}"
+                         AutomationProperties.Name="Songs. Click or press Enter to play.">
+                  <ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                  <ListBox.ItemTemplate>
+                    <DataTemplate>
+                      <StackPanel Margin="2,3">
+                        <TextBlock x:Name="SongTitle" Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="{Binding Subtitle}" Style="{StaticResource SecondaryText}" FontSize="11"
+                                   TextTrimming="CharacterEllipsis"/>
+                      </StackPanel>
+                      <DataTemplate.Triggers>
+                        <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                          <Setter TargetName="SongTitle" Property="FontWeight" Value="SemiBold"/>
+                          <Setter TargetName="SongTitle" Property="Foreground" Value="{DynamicResource Accent}"/>
+                        </DataTrigger>
+                      </DataTemplate.Triggers>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <DockPanel Margin="0,6,0,0">
+                  <Button DockPanel.Dock="Right" x:Name="LibraryRetryButton" Content="Try again" Click="LibraryRetry_Click"
+                          Style="{StaticResource SubtleButton}" Visibility="Collapsed"/>
+                  <TextBlock x:Name="LibraryStatusText" Style="{StaticResource SecondaryText}" TextWrapping="Wrap"
+                             VerticalAlignment="Center"/>
+                </DockPanel>
+              </StackPanel>
+            </Border>
+
             <Border Style="{StaticResource Card}">
               <StackPanel>
                 <TextBlock Text="SyncLink connection" Style="{StaticResource SectionTitle}" Margin="0,0,0,8"/>
-                <TextBlock Text="Player IPv4 address" Style="{StaticResource FieldLabel}"/>
+                <TextBlock Text="Player address" Style="{StaticResource FieldLabel}"/>
                 <Grid>
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                   </Grid.ColumnDefinitions>
-                  <TextBox x:Name="ShanlingIpText" AutomationProperties.Name="Player IPv4 address"/>
-                  <Button Grid.Column="1" Content="Connect" Click="ConnectShanling_Click" Margin="6,0,0,0"
-                          Style="{StaticResource PrimaryButton}"/>
+                  <TextBox x:Name="ShanlingIpText" AutomationProperties.Name="Player IPv4 address"
+                           ToolTip="The M1 Plus's IPv4 address, such as 192.168.1.16. Leave it empty and press Connect to search the network."/>
+                  <Button Grid.Column="1" Content="Find" Click="FindShanling_Click" Margin="6,0,0,0"
+                          ToolTip="Search the network for the M1 Plus"/>
+                  <Button Grid.Column="2" x:Name="ShanlingConnectButton" Content="Connect" Click="ConnectShanling_Click"
+                          Margin="6,0,0,0" Style="{StaticResource PrimaryButton}"/>
                 </Grid>
-                <TextBlock Text="Connect the player in USB DAC mode, then enter its local IP address."
-                           Style="{StaticResource SecondaryText}" Margin="0,8,0,0"/>
+                <TextBlock Text="Turn on SyncLink on the M1 Plus. It works as a USB DAC with the cable, or over Wi-Fi without it: volume, Now Playing and the music browser work either way. Once connected over Wi-Fi, it reconnects by itself until you press Disconnect."
+                           Style="{StaticResource SecondaryText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
               </StackPanel>
             </Border>
           </StackPanel>

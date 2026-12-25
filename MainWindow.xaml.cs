@@ -70,6 +70,26 @@ public partial class MainWindow : Window
 
     private bool _shanlingUsbPresent;
     private ShanlingState? _shanlingState;
+    // Wi-Fi without the USB cable: the player ended the session (another app took it over), the
+    // user pressed Disconnect, or an automatic reconnect failed and waits before trying again.
+    private bool _shanlingTakenOver;
+    private bool _shanlingHeld;
+    private DateTime _shanlingRetryAtUtc = DateTime.MinValue;
+    private bool _shanlingAutoDiscoveryTried;
+    private bool _shanlingFinding;
+    private bool _seekDragging;
+
+    // Music browser state. SyncLink has no search, so a search loads the rest of the open list
+    // and filters it here.
+    private const int LibraryPageSize = 50;
+    private string _libraryCategory = "all";
+    private int _libraryPlayType = 2;
+    private readonly List<LibraryItem> _libraryLoaded = [];
+    private readonly System.Collections.ObjectModel.ObservableCollection<LibraryItem> _libraryView = [];
+    private int _libraryTotal = -1;
+    private bool _libraryLoading;
+    private int _libraryGeneration;
+    private readonly DispatcherTimer _librarySearchTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
     private DateTime _shanlingStateAtUtc;
     private bool _shanlingActionRunning;
 
@@ -160,6 +180,41 @@ public partial class MainWindow : Window
                 _shanlingVolumeRevision++;
                 if (!_shanlingApplyTimer.IsEnabled) _shanlingApplyTimer.Start();
             }
+        };
+        LibraryList.ItemsSource = _libraryView;
+        LibraryList.PreviewMouseLeftButtonUp += LibraryList_Click;
+        LibraryList.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && LibraryList.SelectedItem is LibraryItem item) { _ = PlayLibraryItemAsync(item); e.Handled = true; }
+        };
+        LibraryList.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
+        {
+            // Load the next page when the list is scrolled near its end.
+            if (e.ExtentHeight > 0 && e.VerticalOffset + e.ViewportHeight * 2 >= e.ExtentHeight) _ = LoadMoreSongsAsync();
+        }));
+        LibraryCategoryChoice.SelectionChanged += (_, _) =>
+        {
+            if (LibraryCategoryChoice.SelectedItem is ListBoxItem { Tag: string category } && LibraryCard.Visibility == Visibility.Visible)
+                LoadLibrary(category);
+        };
+        LibrarySearchText.TextChanged += (_, _) =>
+        {
+            LibrarySearchHint.Visibility = LibrarySearchText.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            _librarySearchTimer.Stop();
+            _librarySearchTimer.Start();
+        };
+        _librarySearchTimer.Tick += (_, _) => { _librarySearchTimer.Stop(); ApplyLibrarySearch(); };
+        ShanlingSeekSlider.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (DateTime.UtcNow < _layoutSettleUntil) { e.Handled = true; return; }
+            _seekDragging = true;
+        };
+        ShanlingSeekSlider.PreviewMouseLeftButtonUp += async (_, _) =>
+        {
+            if (!_seekDragging) return;
+            _seekDragging = false;
+            int position = (int)ShanlingSeekSlider.Value;
+            await RunShanlingActionAsync(ip => ShanlingClient.Seek(ip, position), $"Jumped to {FormatTime(position)}");
         };
         ShanlingModeChoice.SelectionChanged += (_, _) =>
         {
@@ -406,8 +461,26 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void ConnectShanling_Click(object sender, RoutedEventArgs e) =>
-        await DetectShanlingAsync(forceProbe: true);
+    private async void ConnectShanling_Click(object sender, RoutedEventArgs e)
+    {
+        if (_shanlingConnected)
+        {
+            // Disconnect: stay disconnected, after a restart too, until Connect is pressed.
+            _shanlingHeld = true;
+            if (_settings.ShanlingAutoConnect == true)
+            {
+                _settings = _settings with { ShanlingAutoConnect = false };
+                SaveSettings();
+            }
+            await Task.Run(ShanlingClient.Disconnect);
+            SetShanlingDisconnected("Disconnected. Press Connect to use the M1 Plus again.", keepHost: true);
+            return;
+        }
+        _shanlingTakenOver = false;
+        _shanlingHeld = false;
+        _shanlingAutoDiscoveryTried = false;
+        await DetectShanlingAsync(forceProbe: true, userConnect: true);
+    }
 
     private string FormatDc07Volume(int volume) =>
         VolumeSlider.Maximum < 100 ? $"{volume} / 100 · app limit {(int)VolumeSlider.Maximum}" : $"{volume} / 100";
@@ -587,8 +660,10 @@ public partial class MainWindow : Window
     private bool HandleVolumeKey(bool up, bool alt)
     {
         bool dc = _dc07Present && VolumeSlider.IsEnabled;
-        bool sh = _shanlingConnected && ShanlingVolumeSlider.IsEnabled;
         string? target = _settings.VolumeKeyTarget;
+        // Over Wi-Fi alone the M1 Plus isn't what Windows plays to, so "Automatic" leaves the keys
+        // with Windows; choosing the M1 Plus in the tray menu still sends them to it.
+        bool sh = _shanlingConnected && ShanlingVolumeSlider.IsEnabled && (_shanlingUsbPresent || target == "shanling");
         if (_closing || target == "windows") return false;
         if (target == "dc07") sh = false;
         if (target == "shanling") dc = false;
@@ -692,6 +767,7 @@ public partial class MainWindow : Window
             UpdateShanlingPlayer(state);
             ShanlingStatusText.Text = $"Connected · volume {state.Volume}";
         }
+        catch (SyncLinkEndedException ex) { MarkShanlingTakenOver(ex); }
         catch (Exception ex)
         {
             SetShanlingDisconnected($"Volume update failed · {ex.Message}");
@@ -700,11 +776,13 @@ public partial class MainWindow : Window
         if (_shanlingApplyTimer.IsEnabled) { _shanlingApplyTimer.Stop(); _shanlingApplyTimer.Start(); }
     }
 
-    private async Task DetectShanlingAsync(bool forceProbe = false)
+    private async Task DetectShanlingAsync(bool forceProbe = false, bool userConnect = false)
     {
-        if (_closing || _autoConnecting) return;
+        if (_closing) return;
+        // A Connect press waits for a background check that is already running.
+        for (int i = 0; userConnect && _autoConnecting && i < 100; i++) await Task.Delay(100);
+        if (_autoConnecting) return;
         _autoConnecting = true;
-        string ip = ShanlingIpText.Text.Trim();
         try
         {
             bool usbPresent = await Task.Run(IsShanlingUsbAudioPresent);
@@ -714,35 +792,76 @@ public partial class MainWindow : Window
                 _shanlingUsbPresent = usbPresent;
                 _signalSoonTimer.Stop();
                 _signalSoonTimer.Start();
+                UpdateShanlingStatus();
             }
-            if (!usbPresent || !IPAddress.TryParse(ip, out var address) ||
-                address.AddressFamily != AddressFamily.InterNetwork)
+
+            // Connect when the M1 Plus is the USB DAC, when Wi-Fi use was set up earlier, or when
+            // Connect is pressed. An open session survives unplugging the cable.
+            bool autoWifi = _settings.ShanlingAutoConnect == true;
+            bool wanted = userConnect || (!_shanlingTakenOver && !_shanlingHeld && (usbPresent || autoWifi || _shanlingConnected));
+            if (!wanted)
             {
                 bool wasConnected = _shanlingConnected;
-                SetShanlingDisconnected(!usbPresent ? "Waiting for Shanling USB audio" : "Enter the player’s IPv4 address");
                 if (wasConnected) await Task.Run(ShanlingClient.Disconnect);
+                SetShanlingDisconnected(_shanlingTakenOver
+                    ? "Another app took over the M1 Plus. Press Connect to take it back."
+                    : _shanlingHeld ? "Disconnected. Press Connect to use the M1 Plus again."
+                    : "Plug in the M1 Plus as a USB DAC, or press Connect to use it over Wi-Fi", keepHost: true);
                 return;
+            }
+
+            string ip = ShanlingIpText.Text.Trim();
+            if (!ShanlingClient.TryParseEndpoint(ip, out _))
+            {
+                if (!userConnect)
+                {
+                    SetShanlingDisconnected("Enter the player’s address, or press Find");
+                    return;
+                }
+                ip = await FindShanlingAsync() ?? "";
+                if (ip.Length == 0) return;
             }
 
             if (ip != _shanlingHost && _shanlingConnected)
                 SetShanlingDisconnected("Connecting to the player…");
-            if (!forceProbe && _shanlingHost == ip &&
+            if (!forceProbe && !userConnect && _shanlingHost == ip &&
                 DateTime.UtcNow - _lastShanlingProbeUtc < TimeSpan.FromSeconds(5)) return;
+            // A failed automatic reconnect over Wi-Fi waits a little before trying again.
+            if (!userConnect && !usbPresent && !_shanlingConnected && DateTime.UtcNow < _shanlingRetryAtUtc) return;
 
             _shanlingHost = ip;
             _lastShanlingProbeUtc = DateTime.UtcNow;
+            if (!_shanlingConnected) ShanlingStatusText.Text = "Connecting to the player…";
             int revision = _shanlingVolumeRevision;
-            var state = await Task.Run(() => ShanlingClient.Refresh(ip));
+            ShanlingState state;
+            try { state = await Task.Run(() => ShanlingClient.Refresh(ip)); }
+            catch (Exception ex) when (ex is not SyncLinkEndedException && !usbPresent && !userConnect && !_shanlingConnected &&
+                !_shanlingAutoDiscoveryTried)
+            {
+                // Reconnecting over Wi-Fi: the last address didn't answer, so look for the player
+                // once (its address may have changed), as the Omarchy panel does.
+                _shanlingAutoDiscoveryTried = true;
+                string? found = await FindShanlingAsync(quiet: true);
+                if (found is null || found == ip) throw;
+                ip = found;
+                _shanlingHost = ip;
+                state = await Task.Run(() => ShanlingClient.Refresh(ip));
+            }
             if (_closing || ShanlingIpText.Text.Trim() != ip) return;
             bool wasReady = _shanlingConnected;
             _shanlingConnected = true;
+            _shanlingTakenOver = false;
+            _shanlingHeld = false;
+            _shanlingRetryAtUtc = DateTime.MinValue;
             _shanlingLineOut = state.LineOut;
             ShanlingVolumeSlider.IsEnabled = !state.LineOut;
             if (state.LineOut) _shanlingApplyTimer.Stop();
             if (!wasReady) ShowWhenDeviceAppears();
-            if (_settings.ShanlingHost != ip)
+            // Connected without the cable: remember it, so the app reconnects over Wi-Fi by itself.
+            bool remember = !usbPresent && _settings.ShanlingAutoConnect != true;
+            if (_settings.ShanlingHost != ip || remember)
             {
-                _settings = _settings with { ShanlingHost = ip };
+                _settings = _settings with { ShanlingHost = ip, ShanlingAutoConnect = remember ? true : _settings.ShanlingAutoConnect };
                 QueueSettingsSave();
             }
 
@@ -754,14 +873,65 @@ public partial class MainWindow : Window
                 finally { _updatingUi = false; }
             }
             UpdateShanlingPlayer(state);
-            ShanlingStatusText.Text = state.LineOut ? "Line Out · Fixed level" : $"Connected · USB DAC + SyncLink · {ip}";
+            UpdateShanlingStatus();
         }
+        catch (SyncLinkEndedException ex) { MarkShanlingTakenOver(ex); }
         catch (Exception ex)
         {
-            SetShanlingDisconnected($"SyncLink unavailable · {ex.Message}", keepHost: true);
+            if (!_shanlingUsbPresent) _shanlingRetryAtUtc = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+            string hint = _shanlingUsbPresent ? "" : " Press Find to search the network.";
+            SetShanlingDisconnected($"SyncLink unavailable · {ex.Message}{hint}", keepHost: true);
             await Task.Run(ShanlingClient.Disconnect);
         }
         finally { _autoConnecting = false; }
+    }
+
+    /// <summary>
+    /// Another app (such as Eddict) took the session. Taking it back automatically would fight
+    /// that app, so the app waits for Connect.
+    /// </summary>
+    private void MarkShanlingTakenOver(SyncLinkEndedException ex)
+    {
+        _shanlingTakenOver = true;
+        SetShanlingDisconnected($"{ex.Message} Press Connect to take it back.", keepHost: true);
+        _ = Task.Run(ShanlingClient.Disconnect);
+    }
+
+    private void UpdateShanlingStatus()
+    {
+        ShanlingConnectButton.Content = _shanlingConnected ? "Disconnect" : "Connect";
+        if (!_shanlingConnected) return;
+        ShanlingStatusText.Text = _shanlingLineOut ? "Line Out · Fixed level"
+            : _shanlingUsbPresent ? $"Connected · USB DAC + SyncLink · {_shanlingHost}"
+            : $"Connected over Wi-Fi · {_shanlingHost}";
+    }
+
+    /// <summary>Search the network for the M1 Plus and put its address in the field.</summary>
+    private async Task<string?> FindShanlingAsync(bool quiet = false)
+    {
+        if (_shanlingFinding) return null;
+        _shanlingFinding = true;
+        try
+        {
+            if (!quiet) ShanlingStatusText.Text = "Searching the network for the M1 Plus…";
+            var player = await Task.Run(() => ShanlingDiscovery.Discover());
+            if (_closing) return null;
+            ShanlingIpText.Text = player.Endpoint;
+            if (!quiet) ShanlingStatusText.Text = $"Found {player.Name} at {player.Endpoint}";
+            return player.Endpoint;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.Net.Sockets.SocketException)
+        {
+            if (!quiet) ShanlingStatusText.Text = ex.Message;
+            return null;
+        }
+        finally { _shanlingFinding = false; }
+    }
+
+    private async void FindShanling_Click(object sender, RoutedEventArgs e)
+    {
+        if (await FindShanlingAsync() is not null && !_shanlingConnected)
+            await DetectShanlingAsync(forceProbe: true, userConnect: true);
     }
 
     private void SetShanlingDisconnected(string message, bool keepHost = false)
@@ -776,6 +946,8 @@ public partial class MainWindow : Window
         ShanlingStatusText.Text = message;
         _shanlingState = null;
         ShanlingPlayerCard.Visibility = Visibility.Collapsed;
+        CloseLibrary();
+        ShanlingConnectButton.Content = "Connect";
         UpdateMuteIcons();
         UpdateSongProgress();
         UpdateTrayText();
@@ -1128,6 +1300,7 @@ public partial class MainWindow : Window
             UpdateShanlingPlayer(state);
             ShanlingStatusText.Text = $"Connected · {done}";
         }
+        catch (SyncLinkEndedException ex) { MarkShanlingTakenOver(ex); }
         catch (Exception ex) { SetShanlingDisconnected($"SyncLink command failed · {ex.Message}", keepHost: true); }
         finally { _shanlingActionRunning = false; }
     }
@@ -1137,10 +1310,21 @@ public partial class MainWindow : Window
         _shanlingState = state;
         _shanlingStateAtUtc = DateTime.UtcNow;
         bool hasTrack = state.Title.Length > 0 || state.Duration > 0;
-        ShanlingPlayerCard.Visibility = hasTrack ? Visibility.Visible : Visibility.Collapsed;
-        ShanlingTrackText.Text = state.Artist.Length > 0 ? $"{state.Title} · {state.Artist}" : state.Title;
-        ShanlingFavoriteIcon.Text = state.Favorite == 1 ? "" : "";
+        ShanlingPlayerCard.Visibility = _shanlingConnected ? Visibility.Visible : Visibility.Collapsed;
+        ShanlingTitleText.Text = hasTrack ? state.Title : "Nothing playing";
+        ShanlingArtistText.Text = string.Join(" · ", new[] { state.Artist, state.Album }.Where(t => t.Length > 0));
+        ShanlingArtistText.Visibility = ShanlingArtistText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShanlingQualityText.Text = state.Quality;
+        string tag = QualityTag(state.Quality);
+        ShanlingQualityTag.Visibility = tag.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShanlingQualityTagText.Text = tag;
+        ShanlingQueueText.Text = state.QueueText;
+        ShanlingPlayIcon.Text = state.PlayStatus == 0 ? "\uE769" : "\uE768";
+        ShanlingFavoriteIcon.Text = state.Favorite == 1 ? "\uE00B" : "\uE006";
         ShanlingFavoriteButton.ToolTip = state.Favorite == 1 ? "Remove from favorites" : "Add to favorites";
+        ShanlingSeekSlider.IsEnabled = state.Duration > 0;
+        ShanlingSeekSlider.Maximum = Math.Max(1, state.Duration);
+        UpdateShanlingPosition();
         _updatingUi = true;
         try
         {
@@ -1148,9 +1332,162 @@ public partial class MainWindow : Window
                 .FirstOrDefault(item => (string)item.Tag == state.PlayMode.ToString());
         }
         finally { _updatingUi = false; }
+        foreach (var item in _libraryLoaded) item.IsPlaying = IsPlayingSong(item.Song);
         UpdateMuteIcons();
         UpdateSongProgress();
         UpdateTrayText();
+    }
+
+    // HI-RES above 48 kHz or for 24-bit and wider tracks, DSD for native DSD, as in the Omarchy panel.
+    private static string QualityTag(string quality)
+    {
+        if (quality.Contains("DSD", StringComparison.Ordinal)) return "DSD";
+        var parts = quality.Split(" · ");
+        bool deep = parts.Any(p => p.EndsWith("-bit", StringComparison.Ordinal) &&
+            int.TryParse(p[..^4], out int bits) && bits >= 24);
+        bool fast = parts.Any(p => p.EndsWith(" kHz", StringComparison.Ordinal) &&
+            double.TryParse(p[..^4], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double khz) && khz > 48);
+        return deep || fast ? "HI-RES" : "";
+    }
+
+    private void UpdateShanlingPosition()
+    {
+        if (_shanlingState is not { } state || _seekDragging) return;
+        double elapsed = state.PlayStatus == 0 ? (DateTime.UtcNow - _shanlingStateAtUtc).TotalSeconds : 0;
+        int position = (int)Math.Clamp(state.Position + elapsed, 0, Math.Max(0, state.Duration));
+        ShanlingSeekSlider.Value = position;
+        ShanlingElapsedText.Text = FormatTime(position);
+        ShanlingDurationText.Text = FormatTime(state.Duration);
+    }
+
+    private static string FormatTime(int seconds) => seconds >= 3600
+        ? $"{seconds / 3600}:{seconds / 60 % 60:00}:{seconds % 60:00}"
+        : $"{seconds / 60}:{seconds % 60:00}";
+
+    private async void ShanlingPrevious_Click(object sender, RoutedEventArgs e) =>
+        await RunShanlingActionAsync(ip => ShanlingClient.Control(ip, "previous"), "Previous track");
+
+    private async void ShanlingNext_Click(object sender, RoutedEventArgs e) =>
+        await RunShanlingActionAsync(ip => ShanlingClient.Control(ip, "next"), "Next track");
+
+    private async void ShanlingPlayPause_Click(object sender, RoutedEventArgs e) =>
+        await RunShanlingActionAsync(ip => ShanlingClient.Control(ip, "toggle"),
+            _shanlingState?.PlayStatus == 0 ? "Paused" : "Playing");
+
+    // ---- Music browser -------------------------------------------------------------------
+
+    private void LibraryToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (LibraryCard.Visibility == Visibility.Visible) { CloseLibrary(); return; }
+        if (!_shanlingConnected) return;
+        LibraryCard.Visibility = Visibility.Visible;
+        LibraryToggle.Content = "Hide music";
+        string category = LibraryCategoryChoice.SelectedItem is ListBoxItem { Tag: string tag } ? tag : "all";
+        LoadLibrary(category);
+    }
+
+    private void CloseLibrary()
+    {
+        _libraryGeneration++;
+        LibraryCard.Visibility = Visibility.Collapsed;
+        LibraryToggle.Content = "Browse music";
+        LibrarySearchText.Text = "";
+        _libraryLoaded.Clear();
+        _libraryView.Clear();
+        _libraryTotal = -1;
+        _libraryLoading = false;
+    }
+
+    private void LoadLibrary(string category)
+    {
+        _libraryGeneration++;
+        _libraryCategory = category;
+        _libraryLoaded.Clear();
+        _libraryView.Clear();
+        _libraryTotal = -1;
+        _libraryLoading = false;
+        _ = LoadMoreSongsAsync();
+    }
+
+    private bool LibraryComplete => _libraryTotal >= 0 && _libraryLoaded.Count >= _libraryTotal;
+
+    private async Task LoadMoreSongsAsync()
+    {
+        if (_libraryLoading || LibraryComplete || !_shanlingConnected || _shanlingHost is not string ip ||
+            LibraryCard.Visibility != Visibility.Visible) return;
+        _libraryLoading = true;
+        int generation = _libraryGeneration;
+        string category = _libraryCategory;
+        int offset = _libraryLoaded.Count;
+        LibraryRetryButton.Visibility = Visibility.Collapsed;
+        LibraryStatusText.Text = offset == 0 ? "Loading…" : $"Loading more… ({offset} so far)";
+        try
+        {
+            var page = await Task.Run(() => ShanlingClient.ReadLibrary(ip, category, offset, LibraryPageSize));
+            // Skip a page of a list that was switched away from or reloaded meanwhile.
+            if (generation != _libraryGeneration || _closing) return;
+            _libraryPlayType = page.PlayType;
+            var words = SearchWords();
+            foreach (var song in page.Songs)
+            {
+                var item = new LibraryItem(_libraryLoaded.Count, song) { IsPlaying = IsPlayingSong(song) };
+                _libraryLoaded.Add(item);
+                if (item.Matches(words)) _libraryView.Add(item);
+            }
+            // An empty page ends the list, whatever total the player gave.
+            _libraryTotal = page.Songs.Count > 0 ? page.Total : _libraryLoaded.Count;
+            _libraryLoading = false;
+            UpdateLibraryStatus();
+            // A search goes through the whole list; otherwise fill the visible area.
+            if (!LibraryComplete && (words.Length > 0 || _libraryView.Count < 12)) _ = LoadMoreSongsAsync();
+        }
+        catch (SyncLinkEndedException ex) { MarkShanlingTakenOver(ex); }
+        catch (Exception ex)
+        {
+            if (generation != _libraryGeneration) return;
+            _libraryLoading = false;
+            LibraryStatusText.Text = $"Could not read the list: {ex.Message}";
+            LibraryRetryButton.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void UpdateLibraryStatus()
+    {
+        var words = SearchWords();
+        string loaded = LibraryComplete ? "" : $" · loaded {_libraryLoaded.Count} of {_libraryTotal}";
+        LibraryStatusText.Text = words.Length > 0
+            ? $"{_libraryView.Count} match{(_libraryView.Count == 1 ? "" : "es")}{loaded}"
+            : _libraryLoaded.Count == 0 ? "This list is empty"
+            : $"{_libraryTotal} song{(_libraryTotal == 1 ? "" : "s")}{loaded}";
+    }
+
+    private void LibraryRetry_Click(object sender, RoutedEventArgs e) => _ = LoadMoreSongsAsync();
+
+    private string[] SearchWords() =>
+        LibraryItem.Fold(LibrarySearchText.Text).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+
+    private void ApplyLibrarySearch()
+    {
+        var words = SearchWords();
+        _libraryView.Clear();
+        foreach (var item in _libraryLoaded.Where(i => i.Matches(words))) _libraryView.Add(item);
+        UpdateLibraryStatus();
+        if (words.Length > 0) _ = LoadMoreSongsAsync();
+    }
+
+    private bool IsPlayingSong(LibrarySong song) => _shanlingState is { } state &&
+        (state.Path.Length > 0 ? state.Path == song.Path : state.SongId != 0 && state.SongId == song.Id);
+
+    private void LibraryList_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (ItemsControl.ContainerFromElement(LibraryList, (DependencyObject)e.OriginalSource) is ListBoxItem { DataContext: LibraryItem item })
+            _ = PlayLibraryItemAsync(item);
+    }
+
+    private Task PlayLibraryItemAsync(LibraryItem item)
+    {
+        int playType = _libraryPlayType;
+        return RunShanlingActionAsync(ip => ShanlingClient.PlaySong(ip, item.Song, playType, item.Position), $"Playing {item.Title}");
     }
 
     // ---- Song progress -------------------------------------------------------------------
@@ -1163,6 +1500,7 @@ public partial class MainWindow : Window
     private void UpdateSongProgress()
     {
         double? fraction = null;
+        if (ShanlingPlayerCard.IsVisible) UpdateShanlingPosition();
         if (_shanlingConnected && _shanlingState is { Playing: true } m1)
         {
             double elapsed = (DateTime.UtcNow - _shanlingStateAtUtc).TotalSeconds;
@@ -1232,32 +1570,24 @@ public partial class MainWindow : Window
 
             _dc07Signal = _dc07Present ? dc : null;
             _shanlingSignal = _shanlingUsbPresent ? sh : null;
-            ShowSignal(_dc07Signal, Dc07SignalCard, Dc07SignalHeadline, Dc07SignalNotes, Dc07SignalFormat);
-            ShowSignal(_shanlingSignal, ShanlingSignalCard, ShanlingSignalHeadline, ShanlingSignalNotes, ShanlingSignalFormat);
+            string? playingApp = playing ? ShortAppName(media?.AppId) : null;
+            Dc07SignalCard.Show(_dc07Signal, playingApp);
+            ShanlingSignalCard.Show(_shanlingSignal, playingApp);
             UpdateTrayText();
         }
         catch (Exception ex) { StatusText.Text = $"Signal check failed: {ex.Message}"; }
         finally { _signalRunning = false; }
     }
 
-    private static void ShowSignal(SignalReport? report, Border card, TextBlock headline, TextBlock notes, TextBlock format)
+    /// <summary>"Spotify" from "Spotify.exe", "ZuneMusic" from "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic".</summary>
+    private static string? ShortAppName(string? appId)
     {
-        if (report is null)
-        {
-            card.Visibility = Visibility.Collapsed;
-            return;
-        }
-        card.Visibility = Visibility.Visible;
-        headline.Text = report.Mode switch
-        {
-            SignalMode.Exclusive => "✓ " + report.Headline,
-            SignalMode.Shared => "⚠ " + report.Headline,
-            _ => report.Headline
-        };
-        headline.SetResourceReference(TextBlock.ForegroundProperty, report.Mode == SignalMode.Exclusive ? "Accent" : "Text");
-        format.Text = report.Format ?? "";
-        notes.Text = string.Join("\n", report.Notes);
-        notes.Visibility = report.Notes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (string.IsNullOrWhiteSpace(appId)) return null;
+        string name = appId.Contains('!') ? appId[(appId.LastIndexOf('!') + 1)..] : appId;
+        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
+        name = name.Split('\\').Last();
+        if (name.Contains('.')) name = name[(name.LastIndexOf('.') + 1)..];
+        return name.Length > 0 ? name : null;
     }
 
     private static string DescribeSignal(SignalReport? report) => report is null
