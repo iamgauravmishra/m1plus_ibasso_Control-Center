@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Buffers.Binary;
+using System.Globalization;
 
 namespace DC07Pro.Wpf;
 
@@ -10,8 +11,14 @@ internal sealed record ShanlingState(
     int MaxVolume, int Volume, bool Muted, bool LineOut,
     string Title, string Artist, string Album,
     int Position, int Duration, int PlayStatus,
-    int QueueIndex, int QueueTotal, int PlayMode, int Favorite = 0)
+    int QueueIndex, int QueueTotal, int PlayMode, int Favorite = 0,
+    string Path = "", string Quality = "", int CueOffset = 0, int SongId = 0)
 {
+    /// <summary>"4 of 52" while the player plays from a list. The index counts from 0.</summary>
+    public string QueueText => QueueTotal > 0 && QueueIndex >= 0 && QueueIndex < QueueTotal
+        ? $"{QueueIndex + 1} of {QueueTotal}"
+        : "";
+
     /// <summary>True while the M1 Plus's own player is playing (SyncLink play status 0).</summary>
     public bool Playing => PlayStatus == 0 && Duration > 0;
 
@@ -28,15 +35,20 @@ internal sealed record ShanlingState(
 internal static class ShanlingClient
 {
     private const uint LoginReq = 257, LoginResp = 258, LogoutReq = 259;
-    private const uint GetModeReq = 769, GetModeResp = 770, SetModeReq = 771, SetModeResp = 772;
-    private const uint GetVolumeReq = 774, GetVolumeResp = 775, SetVolumeReq = 776, SetVolumeResp = 777;
+    private const uint GetModeReq = 769, GetModeResp = 770, SetModeReq = 771;
+    private const uint GetVolumeReq = 774, GetVolumeResp = 775, SetVolumeReq = 776;
     private const uint GetInfoReq = 779, GetInfoResp = 780;
-    private const uint PlayControlReq = 787, PlayControlResp = 788, SeekReq = 790;
+    private const uint PlayControlReq = 787, SeekReq = 790, PlayUrlReq = 792;
+    private const uint GetAllSongReq = 513, GetAllSongResp = 514;
+    private const uint GetHiResReq = 1288, GetHiResResp = 1289;
+    private const uint GetFavoritesReq = 1290, GetFavoritesResp = 1291;
+    private const uint GetRecentReq = 1292, GetRecentResp = 1293;
+    internal const int DefaultPort = 1751;
     private const uint GetStatusReq = 803, GetStatusResp = 804;
     private const uint SetFavoriteReq = 1298;
 
-    // Keep one authenticated SyncLink TCP session alive after Connect. The M1 Plus
-    // is used in DAC mode, so this client deliberately sends volume commands only.
+    // Keep one authenticated SyncLink TCP session alive after Connect, over the USB DAC's
+    // network or Wi-Fi alone. Every call takes SessionGate, so requests never interleave.
     private static readonly object SessionGate = new();
     private static SyncSession? _activeSession;
     private static string? _activeHost;
@@ -101,7 +113,7 @@ internal static class ShanlingClient
                 var current = _activeSession!.ReadVolumeState();
                 if (current.LineOut) throw new InvalidOperationException("M1 Plus is in Line Out mode; its player volume is fixed.");
                 byte[] nested = ProtoInt(1, current.Max).Concat(ProtoInt(2, current.Volume)).Concat(ProtoInt(3, muted ? 1 : 0)).ToArray();
-                _activeSession.Request(SetVolumeReq, ProtoBytes(1, nested), SetVolumeResp);
+                _activeSession.Post(SetVolumeReq, ProtoBytes(1, nested));
                 _cachedVolume = current with { Muted = muted };
                 return ToUiState(_cachedVolume);
             }
@@ -119,7 +131,7 @@ internal static class ShanlingClient
         if (mode is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(mode));
         return WithActiveSession(host, session =>
         {
-            session.Request(SetModeReq, ProtoInt(1, mode), SetModeResp);
+            session.Post(SetModeReq, ProtoInt(1, mode));
             _cachedPlayback = (_cachedPlayback ?? session.ReadState()) with { PlayMode = mode };
         });
     }
@@ -162,13 +174,12 @@ internal static class ShanlingClient
             try
             {
                 // Volume max/mute state is cached from initial connect. During slider
-                // movement send only SetVolume and consume its acknowledgement: no
-                // extra GetVolume round trips, which makes continuous adjustment faster.
+                // movement send only SetVolume, without waiting for an answer (see Post).
                 var current = _cachedVolume ?? _activeSession!.ReadVolumeState();
                 if (current.LineOut) throw new InvalidOperationException("M1 Plus is in Line Out mode; its player volume is fixed.");
                 value = Math.Clamp(value, 0, current.Max);
                 byte[] nested = ProtoInt(1, current.Max).Concat(ProtoInt(2, value)).Concat(ProtoInt(3, current.Muted ? 1 : 0)).ToArray();
-                _activeSession!.Request(SetVolumeReq, ProtoBytes(1, nested), SetVolumeResp);
+                _activeSession!.Post(SetVolumeReq, ProtoBytes(1, nested));
                 _cachedVolume = current with { Volume = value };
                 return ToUiState(_cachedVolume!);
             }
@@ -187,11 +198,11 @@ internal static class ShanlingClient
 
     private static void EnsureSession(string host)
     {
-        if (!IPAddress.TryParse(host, out var address) || address.AddressFamily != AddressFamily.InterNetwork)
+        if (!TryParseEndpoint(host, out var endpoint))
             throw new ArgumentException("Enter a valid IPv4 address for the Shanling M1 Plus.");
         if (_activeSession is not null && string.Equals(_activeHost, host, StringComparison.OrdinalIgnoreCase)) return;
         CloseSession();
-        _activeSession = new SyncSession(address);
+        _activeSession = new SyncSession(endpoint);
         _activeHost = host;
     }
 
@@ -206,34 +217,104 @@ internal static class ShanlingClient
         _cachedPlayback = null;
     }
 
-    public static ShanlingState Control(string host, string action) => WithSession(host, session =>
+    /// <summary>play, pause, toggle, next or previous on the M1 Plus's own player.</summary>
+    public static ShanlingState Control(string host, string action) => WithActiveSession(host, session =>
     {
-        int command = action switch { "play" => 0, "next" => 1, "previous" => 2, "pause" => 5, _ => throw new ArgumentOutOfRangeException(nameof(action)) };
-        session.Request(PlayControlReq, ProtoInt(1, command), PlayControlResp);
-        return session.ReadState();
+        var current = _cachedPlayback ?? session.ReadState();
+        if (action == "toggle") action = current.PlayStatus == 0 ? "pause" : "play";
+        int command = action switch
+        {
+            "play" => 0,
+            "next" => 1,
+            "previous" => 2,
+            "pause" => 5,
+            _ => throw new ArgumentOutOfRangeException(nameof(action))
+        };
+        // The player answers with notifications, not a fixed reply; read the result shortly after.
+        session.Send(PlayControlReq, ProtoInt(1, command));
+        Thread.Sleep(action is "next" or "previous" ? 400 : 200);
+        _cachedPlayback = session.ReadState();
     });
 
-    public static ShanlingState Seek(string host, int position) => WithSession(host, session =>
+    /// <summary>Jump to a position, in seconds from the start of the track.</summary>
+    public static ShanlingState Seek(string host, int position) => WithActiveSession(host, session =>
     {
-        var state = session.ReadState();
-        int absolute = Math.Max(0, position);
-        session.Send(SeekReq, ProtoInt(1, absolute));
-        return session.ReadState();
+        var current = _cachedPlayback ?? session.ReadState();
+        int seconds = Math.Max(0, position) + Math.Max(0, current.CueOffset);
+        session.Send(SeekReq, ProtoInt(1, seconds));
+        _cachedPlayback = current with { Position = Math.Max(0, position) };
     });
 
-    public static ShanlingState SetMode(string host, int mode) => WithSession(host, session =>
+    /// <summary>
+    /// One page of a list on the player: "all", "hires", "favorites" or "recent". The player
+    /// gives at most 50 songs per request.
+    /// </summary>
+    public static LibraryPage ReadLibrary(string host, string category, int offset, int size)
     {
-        if (mode is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(mode));
-        session.Request(SetModeReq, ProtoInt(1, mode), SetModeResp);
-        return session.ReadState();
-    });
+        var (request, response, playType) = category switch
+        {
+            "all" => (GetAllSongReq, GetAllSongResp, 2),
+            "hires" => (GetHiResReq, GetHiResResp, 3),
+            "favorites" => (GetFavoritesReq, GetFavoritesResp, 4),
+            "recent" => (GetRecentReq, GetRecentResp, 5),
+            _ => throw new ArgumentOutOfRangeException(nameof(category))
+        };
+        offset = Math.Max(0, offset);
+        byte[] payload = ProtoInt(1, offset).Concat(ProtoInt(2, Math.Clamp(size, 1, 50))).ToArray();
+        lock (SessionGate)
+        {
+            EnsureSession(host);
+            try
+            {
+                // A large list can take the player a while to build.
+                var fields = ParseFields(_activeSession!.Request(request, payload, response, TimeSpan.FromSeconds(12)));
+                var songs = fields.TryGetValue(2, out var items)
+                    ? items.OfType<byte[]>().Select(ParseSong).ToList()
+                    : [];
+                return new LibraryPage(category, playType, offset, GetInt(fields, 1), songs);
+            }
+            catch
+            {
+                CloseSession();
+                throw;
+            }
+        }
+    }
 
-    private static T WithSession<T>(string host, Func<SyncSession, T> action)
+    /// <summary>
+    /// Play a song from a list. position is the song's place in that list, and playType says
+    /// which list (2 all, 3 hi-res, 4 favorites, 5 recent), as the player expects.
+    /// </summary>
+    public static ShanlingState PlaySong(string host, LibrarySong song, int playType, int position) =>
+        WithActiveSession(host, session =>
+        {
+            byte[] payload = ProtoInt(1, playType)
+                .Concat(ProtoBytes(3, Encoding.UTF8.GetBytes(song.Path)))
+                .Concat(ProtoInt(4, Math.Max(0, position)))
+                .Concat(ProtoInt(6, song.Id))
+                .Concat(ProtoBytes(7, Encoding.UTF8.GetBytes(song.ParentPath)))
+                .ToArray();
+            session.Send(PlayUrlReq, payload);
+            Thread.Sleep(500);
+            _cachedPlayback = session.ReadState();
+        });
+
+    /// <summary>Parse "192.168.1.16" or "192.168.1.16:1751".</summary>
+    internal static bool TryParseEndpoint(string text, out IPEndPoint endpoint)
     {
-        if (!IPAddress.TryParse(host, out var address) || address.AddressFamily != AddressFamily.InterNetwork)
-            throw new ArgumentException("Enter a valid IPv4 address for the Shanling M1 Plus.");
-        using var session = new SyncSession(address);
-        return action(session);
+        text = text.Trim();
+        if (IPAddress.TryParse(text, out var address) && address.AddressFamily == AddressFamily.InterNetwork)
+        {
+            endpoint = new IPEndPoint(address, DefaultPort);
+            return true;
+        }
+        if (IPEndPoint.TryParse(text, out var parsed) && parsed.AddressFamily == AddressFamily.InterNetwork && parsed.Port > 0)
+        {
+            endpoint = parsed;
+            return true;
+        }
+        endpoint = new IPEndPoint(IPAddress.None, 0);
+        return false;
     }
 
     private sealed class SyncSession : IDisposable
@@ -242,7 +323,7 @@ internal static class ShanlingClient
         private readonly NetworkStream _stream;
         private int _sequence = 1000;
 
-        public SyncSession(IPAddress address)
+        public SyncSession(IPEndPoint endpoint)
         {
             _client.NoDelay = true; // Disable Nagle buffering for low-latency slider updates.
             _client.ReceiveTimeout = 1500;
@@ -250,7 +331,7 @@ internal static class ShanlingClient
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                _client.ConnectAsync(address, 1751, timeout.Token).AsTask().GetAwaiter().GetResult();
+                _client.ConnectAsync(endpoint.Address, endpoint.Port, timeout.Token).AsTask().GetAwaiter().GetResult();
                 _stream = _client.GetStream();
                 Send(LoginReq, [], 99, 64);
                 _ = ReadExpected(LoginResp, TimeSpan.FromSeconds(4));
@@ -274,13 +355,38 @@ internal static class ShanlingClient
             return new ShanlingState(
                 volume.Max, volume.Volume, volume.Muted, volume.LineOut,
                 info.Title, info.Artist, info.Album, info.Position, info.Duration,
-                GetInt(status, 1), GetInt(status, 2), GetInt(status, 3), GetInt(mode, 1), info.Favorite);
+                GetInt(status, 1), GetInt(status, 2), GetInt(status, 3), GetInt(mode, 1), info.Favorite,
+                info.Path, info.Quality, info.CueOffset, info.SongId);
         }
 
         public byte[] Request(uint command, byte[] payload, uint response)
         {
             Send(command, payload);
             return ReadExpected(response, TimeSpan.FromSeconds(5));
+        }
+
+        /// <summary>A request whose reply can take longer than the usual socket timeout.</summary>
+        public byte[] Request(uint command, byte[] payload, uint response, TimeSpan timeout)
+        {
+            int saved = _client.ReceiveTimeout;
+            _client.ReceiveTimeout = (int)timeout.TotalMilliseconds;
+            try
+            {
+                Send(command, payload);
+                return ReadExpected(response, timeout);
+            }
+            finally { _client.ReceiveTimeout = saved; }
+        }
+
+        /// <summary>
+        /// Send a command without waiting for its answer. The M1 Plus may not acknowledge a
+        /// volume or play mode change, and waiting for that would time out and drop a working session.
+        /// </summary>
+        public void Post(uint command, byte[] payload)
+        {
+            // Read what already arrived first: it notices when another app took the session over.
+            while (_client.Available >= 12) ReadFrame();
+            Send(command, payload);
         }
 
         public void Send(uint command, byte[] payload, int? fixedSequence = null, byte priority = 64)
@@ -301,16 +407,22 @@ internal static class ShanlingClient
             var deadline = DateTime.UtcNow + timeout;
             while (DateTime.UtcNow < deadline)
             {
-                byte[] header = ReadExact(12);
-                uint command = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(4, 4));
-                uint length = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(8, 4));
-                if (length > 16 * 1024 * 1024) throw new InvalidDataException($"Invalid SyncLink frame length: {length}");
-                byte[] payload = ReadExact((int)length);
+                var (command, payload) = ReadFrame();
                 if (command == expected) return payload;
-                if (command == 260) throw new IOException("M1 Plus ended the SyncLink session.");
                 // Unsolicited notifications are ignored here; the next refresh obtains current state.
             }
             throw new TimeoutException($"M1 Plus did not return SyncLink command {expected}.");
+        }
+
+        private (uint Command, byte[] Payload) ReadFrame()
+        {
+            byte[] header = ReadExact(12);
+            uint command = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(4, 4));
+            uint length = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(8, 4));
+            if (length > 16 * 1024 * 1024) throw new InvalidDataException($"Invalid SyncLink frame length: {length}");
+            byte[] payload = ReadExact((int)length);
+            if (command == 260) throw new SyncLinkEndedException();
+            return (command, payload);
         }
 
         private byte[] ReadExact(int length)
@@ -335,7 +447,8 @@ internal static class ShanlingClient
     }
 
     private sealed record VolumeData(int Max, int Volume, bool Muted, bool LineOut);
-    private sealed record PlaybackData(string Title, string Artist, string Album, int Position, int Duration, int Favorite);
+    private sealed record PlaybackData(string Title, string Artist, string Album, int Position, int Duration, int Favorite,
+        string Path, string Quality, int CueOffset, int SongId);
 
     private static VolumeData ParseVolume(byte[] payload)
     {
@@ -350,10 +463,54 @@ internal static class ShanlingClient
         var fields = ParseFields(payload);
         if (fields.TryGetValue(1, out var nested) && nested.LastOrDefault() is byte[] bytes)
             fields = ParseFields(bytes);
+        string path = GetString(fields, 3);
         return new PlaybackData(GetString(fields, 4), GetString(fields, 5), GetString(fields, 6),
             GetInt(fields, 15),
             GetInt(fields, 16) is > 0 and var duration ? duration : Math.Max(0, GetInt(fields, 11) - GetInt(fields, 10)),
-            GetInt(fields, 19));
+            GetInt(fields, 19),
+            path, QualityText(path, GetInt(fields, 12), GetInt(fields, 13), GetInt(fields, 14)),
+            GetInt(fields, 10), GetInt(fields, 1));
+    }
+
+    private static LibrarySong ParseSong(byte[] payload)
+    {
+        var fields = ParseFields(payload);
+        string path = GetString(fields, 3);
+        string filename = GetString(fields, 2);
+        string title = GetString(fields, 4);
+        if (title.Length == 0)
+        {
+            string name = (filename.Length > 0 ? filename : path).Split('/').Last();
+            title = name.Contains('.') ? name[..name.LastIndexOf('.')] : name;
+        }
+        int slash = path.LastIndexOf('/');
+        return new LibrarySong(GetInt(fields, 1), path, slash >= 0 ? path[..slash] : "", title,
+            GetString(fields, 5), GetString(fields, 6));
+    }
+
+    private static readonly string[] LossyExtensions = ["mp3", "ogg", "opus", "aac", "wma"];
+
+    /// <summary>The track's quality, e.g. "FLAC · 24-bit · 96 kHz · 3.2 Mbps".</summary>
+    internal static string QualityText(string path, int bits, int rate, int bitrate)
+    {
+        string file = path.Split('/').Last();
+        string extension = file.Contains('.') ? file[(file.LastIndexOf('.') + 1)..].ToLowerInvariant() : "";
+        var parts = new List<string>();
+        if (extension.Length is > 0 and <= 5) parts.Add(extension.ToUpperInvariant());
+        if (bits == 1 || extension is "dsf" or "dff")
+        {
+            int multiple = (int)Math.Round(rate / 44100.0);
+            if (multiple >= 64) parts.Add($"DSD{multiple}");
+        }
+        else
+        {
+            // Lossy files have no bit depth of their own; the player reports its decoder's.
+            if (bits is >= 8 and <= 64 && !LossyExtensions.Contains(extension)) parts.Add($"{bits}-bit");
+            if (rate > 0) parts.Add(string.Create(CultureInfo.InvariantCulture, $"{rate / 1000.0:0.###} kHz"));
+        }
+        if (bitrate >= 1_000_000) parts.Add(string.Create(CultureInfo.InvariantCulture, $"{bitrate / 1_000_000.0:0.0} Mbps"));
+        else if (bitrate >= 1000) parts.Add(string.Create(CultureInfo.InvariantCulture, $"{bitrate / 1000.0:0} kbps"));
+        return string.Join(" · ", parts);
     }
 
     private static Dictionary<int, List<object>> ParseFields(byte[] data)
@@ -402,9 +559,13 @@ internal static class ShanlingClient
     private static int GetInt(Dictionary<int, List<object>> fields, int field) =>
         fields.TryGetValue(field, out var values) && values.LastOrDefault() is ulong n ? (int)Math.Min(int.MaxValue, n) : 0;
 
-    private static string GetString(Dictionary<int, List<object>> fields, int field) =>
-        fields.TryGetValue(field, out var values) && values.LastOrDefault() is byte[] bytes
-            ? Encoding.UTF8.GetString(bytes).TrimEnd('\0') : "";
+    // C strings: everything up to the first NUL.
+    private static string GetString(Dictionary<int, List<object>> fields, int field)
+    {
+        if (!fields.TryGetValue(field, out var values) || values.LastOrDefault() is not byte[] bytes) return "";
+        int end = Array.IndexOf(bytes, (byte)0);
+        return Encoding.UTF8.GetString(bytes, 0, end < 0 ? bytes.Length : end).Trim();
+    }
 
     private static byte[] ProtoInt(int field, int value)
     {
@@ -423,3 +584,10 @@ internal static class ShanlingClient
         return bytes.ToArray();
     }
 }
+
+internal sealed record LibrarySong(int Id, string Path, string ParentPath, string Title, string Artist, string Album);
+
+internal sealed record LibraryPage(string Category, int PlayType, int Offset, int Total, IReadOnlyList<LibrarySong> Songs);
+
+/// <summary>The M1 Plus ended the session, usually because another app (such as Eddict) took it over.</summary>
+internal sealed class SyncLinkEndedException() : IOException("The M1 Plus ended this SyncLink session. Another app may be using it.");

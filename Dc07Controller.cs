@@ -36,17 +36,24 @@ internal sealed class Dc07Controller
     }
 
     // Periodic idle readback. Also catches the DAC's own knob raising volume past the app limit.
-    public (int Volume, bool Limited) ReadVolume(int? volumeLimit = null)
+    public (int Volume, bool Limited, bool BalanceRestored) ReadVolume(int? volumeLimit = null, int? savedBalance = null)
     {
         var connection = Open();
         using var stream = connection.Stream;
         int volume = QueryVolume(connection.Device, stream);
+        // Put the chosen balance back if the DAC lost it.
+        bool restored = false;
+        if (savedBalance is >= 0 and <= 20 && ReadAudio(connection.Device, stream) is { } audio && audio.Balance != savedBalance)
+        {
+            WriteAudioVerified(connection.Device, stream, audio, audio.Spdif, savedBalance.Value, audio.Gain, "restore");
+            restored = true;
+        }
         if (volumeLimit is int limit && volume > limit)
         {
             SetVolumeVerified(connection.Device, stream, limit);
-            return (limit, true);
+            return (limit, true, restored);
         }
-        return (volume, false);
+        return (volume, false, restored);
     }
 
     private static void SetVolumeVerified(HidDevice device, HidStream stream, int target)
@@ -175,14 +182,7 @@ internal sealed class Dc07Controller
                 throw new InvalidOperationException("DC07 filter readback did not match the requested values.");
         }
         if (current.Spdif != spdif || current.Balance != balance || current.Gain != gain)
-        {
-            SetLog.Append($"audio spdif {current.Spdif}->{spdif} balance {current.Balance}->{balance} gain {current.Gain}->{gain}");
-            Write(device, stream, [25, 48, 207, 0, (byte)spdif, (byte)balance, (byte)gain, 0]);
-            Thread.Sleep(180);
-            var response = QueryAudio(device, stream);
-            if (response.Length < 7 || response[4] != spdif || response[5] != balance || response[6] != gain)
-                throw new InvalidOperationException("DC07 output readback did not match the requested values.");
-        }
+            WriteAudioVerified(device, stream, (current.Spdif, current.Balance, current.Gain), spdif, balance, gain, "set");
         if (current.Rotation != rotation || current.HardwareKeys != hardwareKeys || current.ScreenTimeout != timeout)
         {
             Write(device, stream, [25, 64, 191, 0, (byte)rotation, (byte)hardwareKeys, (byte)timeout, 0]);
@@ -254,16 +254,57 @@ internal sealed class Dc07Controller
         return WriteAudio(connection.Device, stream, spdif, balance, gain);
     }
 
-    private static Dc07State WriteAudio(HidDevice device, HidStream stream, int spdif, int balance, int gain)
+    private static Dc07State WriteAudio(HidDevice device, HidStream stream, int spdif, int balance, int gain,
+        string reason = "restore")
     {
-        SetLog.Append($"audio (restore) spdif {spdif} balance {balance} gain {gain}");
-        Write(device, stream, [25, 48, 207, 0, (byte)spdif, (byte)balance, (byte)gain, 0]);
-        Thread.Sleep(250);
-        var after = ReadAll(device, stream);
-        if (after.Spdif != spdif || after.Balance != balance || after.Gain != gain)
-            throw new InvalidOperationException($"Audio readback mismatch. Expected S/PDIF={spdif}, balance={balance}, gain={gain}; received S/PDIF={after.Spdif}, balance={after.Balance}, gain={after.Gain}.");
-        return after;
+        var before = ReadAudio(device, stream);
+        WriteAudioVerified(device, stream, before, spdif, balance, gain, reason);
+        return ReadAll(device, stream);
     }
+
+    // S/PDIF, balance and gain share one packet, so any of them rewrites the balance. Every write
+    // is read back after the DAC settles and sent again (up to 3 times) if the DAC reports
+    // anything else, with each attempt logged as before, sent and read back.
+    private const int AudioWriteAttempts = 3;
+    private const int SettleMs = 180;
+
+    private static void WriteAudioVerified(HidDevice device, HidStream stream, (int Spdif, int Balance, int Gain)? before,
+        int spdif, int balance, int gain, string reason)
+    {
+        (int Spdif, int Balance, int Gain)? got = null;
+        for (int attempt = 1; attempt <= AudioWriteAttempts; attempt++)
+        {
+            Write(device, stream, [25, 48, 207, 0, (byte)spdif, (byte)balance, (byte)gain, 0]);
+            Thread.Sleep(SettleMs);
+            got = ReadAudio(device, stream);
+            SetLog.Append($"{reason} attempt {attempt}: before {Describe(before)} sent {Describe((spdif, balance, gain))} read {Describe(got)}");
+            if (got == (spdif, balance, gain)) return;
+        }
+        throw new InvalidOperationException(
+            $"DC07 Pro did not keep the new setting (wanted {Describe((spdif, balance, gain))}; it reports {Describe(got)}).");
+    }
+
+    private static (int Spdif, int Balance, int Gain)? ReadAudio(HidDevice device, HidStream stream)
+    {
+        try
+        {
+            var reply = QueryAudio(device, stream);
+            if (reply.Length < 7 || reply[4] > 1 || reply[5] > 20 || reply[6] > 2) return null;
+            return (reply[4], reply[5], reply[6]);
+        }
+        catch (TimeoutException) { return null; }
+    }
+
+    internal static string BalanceName(int balance) => balance switch
+    {
+        10 => "center",
+        < 10 => $"L{10 - balance}",
+        _ => $"R{balance - 10}"
+    };
+
+    private static string Describe((int Spdif, int Balance, int Gain)? audio) => audio is { } a
+        ? $"S/PDIF {a.Spdif}, balance {BalanceName(a.Balance)}, gain {a.Gain}"
+        : "nothing";
 
     public Dc07State SetDisplay(int rotation, int hardwareKeys, int timeout)
     {

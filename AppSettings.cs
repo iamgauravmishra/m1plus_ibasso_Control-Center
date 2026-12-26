@@ -6,7 +6,8 @@ namespace DC07Pro.Wpf;
 
 internal sealed record AppSettings(bool RunAtStartup, bool MinimizeToTray, bool ShowOnDeviceDetected, int? Dc07Balance = null, string? ShanlingHost = null,
     HeadphoneProfile[]? Dc07Profiles = null, int? Dc07VolumeLimit = null, string? VolumeKeyTarget = null,
-    string? Theme = null, int? Dc07MutedVolume = null, bool? AlwaysShowTrayIcon = null)
+    string? Theme = null, int? Dc07MutedVolume = null, bool? AlwaysShowTrayIcon = null,
+    bool? ShanlingAutoConnect = null)
 {
     private static string SettingsPath => IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DAC Control Center", "settings.json");
     public static AppSettings Load()

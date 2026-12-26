@@ -1,5 +1,5 @@
 #define MyAppName "DAC Control Center"
-#define MyAppVersion "9.9.0"
+#define MyAppVersion "9.10.0"
 #define MyAppPublisher "DAC Control Center"
 #define MyAppExeName "DAC Control Center.exe"
 
@@ -9,7 +9,7 @@ AppName={#MyAppName}
 ; Matches the single-instance mutex in App.xaml.cs, so setup asks to close a running copy.
 AppMutex=DACControlCenter.SingleInstance
 AppVersion={#MyAppVersion}
-VersionInfoVersion=9.9.0.0
+VersionInfoVersion=9.10.0.0
 VersionInfoProductTextVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\DAC Control Center
