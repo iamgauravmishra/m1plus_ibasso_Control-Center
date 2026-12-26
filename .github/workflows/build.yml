@@ -3,6 +3,7 @@ name: Build
 on:
   push:
     branches: [main, master]
+    tags: ['v*']
   pull_request:
 
 jobs:
@@ -82,3 +83,25 @@ jobs:
           $issVersion = $iss.Matches[0].Groups[1].Value
           if ($proj -ne $issVersion) { throw "csproj version $proj does not match installer version $issVersion" }
           Write-Host "Version $proj"
+
+  # Pushing a version tag makes a draft release with the installer attached, to be reviewed and published.
+  draft-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: DAC-Control-Center-Setup
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          setup="DAC-Control-Center-Setup-${TAG#v}.exe"
+          test -f "$setup" || { echo "The installer's version does not match $TAG"; ls; exit 1; }
+          gh release create "$TAG" "$setup" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "DAC Control Center $TAG" --notes "Installer built by CI from $GITHUB_SHA."

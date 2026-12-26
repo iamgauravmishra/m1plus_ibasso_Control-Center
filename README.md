@@ -17,6 +17,8 @@ New in 9.10:
 - **New signal card:** the format in large type, a verdict pill (✓ Bit-perfect, ! Mixed, ! Altered, Shared, Idle), and the path the music takes, player → Windows mixer (diamond) or Exclusive (ring) → DAC. The path is in the accent colour while the bits are untouched and turns red from the mixer when they change, with the reason under it ("Mixing", "Soft volume 80%"). Pulses flow along it while music plays, faster at higher rates. Idle shows the card dimmed.
 - The DC07 Pro **balance slider fills from the middle**: empty at center, growing left towards L10 or right towards R10, with a tick marking center.
 - **DC07 Pro balance stays put** on gain, S/PDIF and profile changes: those writes always send the balance you chose, every write is read back and re-sent up to 3 times, and a balance the DAC lost is put back. Each attempt is logged with the values before, sent and read back.
+- **Standard tray menu:** right-clicking the tray icon opens the normal Windows menu, which follows light or dark mode.
+- **Startup errors are shown** and saved in `%LOCALAPPDATA%\DAC Control Center\crash.log` instead of the app closing silently.
 
 New in 9.9:
 
