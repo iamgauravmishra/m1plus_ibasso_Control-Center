@@ -16,6 +16,29 @@ internal enum SignalMode { NotFound, Idle, Shared, Exclusive, InUse }
 /// </summary>
 internal sealed record SignalReport(SignalMode Mode, string? Format, string Headline, IReadOnlyList<string> Notes)
 {
+    /// <summary>Apps playing through the shared-mode mixer.</summary>
+    public IReadOnlyList<string> Apps { get; init; } = [];
+
+    /// <summary>Why the bits change, in a few words for under the mixer node, e.g. "Mixing".</summary>
+    public string? Issue { get; init; }
+
+    /// <summary>True when the sound is certainly changed: mixed, scaled or processed.</summary>
+    public bool Altered { get; init; }
+
+    /// <summary>The shared-mode device rate, used to pace the animation; null in exclusive mode.</summary>
+    public int? SampleRate { get; init; }
+
+    /// <summary>The verdict pill: "✓ Bit-perfect", "! Mixed", "! Altered", "Shared", "Idle".</summary>
+    public string Verdict => Mode switch
+    {
+        SignalMode.Exclusive => "✓ Bit-perfect",
+        SignalMode.Shared when Apps.Count > 1 => "! Mixed",
+        SignalMode.Shared when Altered => "! Altered",
+        SignalMode.Shared => "Shared",
+        SignalMode.Idle => "Idle",
+        _ => ""
+    };
+
     /// <summary>Short text for the tray tooltip, e.g. "48 kHz · 24-bit" or "Exclusive".</summary>
     public string Label => Mode switch
     {
@@ -95,6 +118,7 @@ internal static class SignalPath
         byte[]? formatBlob = ReadDeviceFormatBlob(device);
         var deviceFormat = ToWaveFormat(formatBlob);
         string? format = formatBlob is null ? null : FormatText(formatBlob);
+        int? sampleRate = formatBlob is null ? null : BitConverter.ToInt32(formatBlob, 4);
 
         // Apps playing through the shared-mode mixer on this DAC.
         var players = new List<string>();
@@ -113,23 +137,43 @@ internal static class SignalPath
         if (players.Count > 0)
         {
             string rate = format is null ? "the default format" : format;
+            string? issue = null;
             notes.Add($"Windows converts every track to {rate}. Tracks at another rate are resampled.");
-            if (players.Count > 1) notes.Add($"Mixing {string.Join(", ", players)}.");
+            if (players.Count > 1)
+            {
+                notes.Add($"Mixing {string.Join(", ", players)}.");
+                issue = "Mixing";
+            }
             foreach (var quiet in quietApps) notes.Add($"App volume: {quiet} (scaled in software).");
+            if (quietApps.Count > 0) issue ??= $"App volume {quietApps[0].Split(" at ").Last()}";
             var endpoint = device.AudioEndpointVolume;
             bool hardwareVolume = endpoint.HardwareSupport.HasFlag(EEndpointHardwareSupport.Volume);
             if (!hardwareVolume && endpoint.MasterVolumeLevelScalar < 0.995f)
-                notes.Add($"Windows volume at {Math.Round(endpoint.MasterVolumeLevelScalar * 100)}% (scaled in software).");
+            {
+                int percent = (int)Math.Round(endpoint.MasterVolumeLevelScalar * 100);
+                notes.Add($"Windows volume at {percent}% (scaled in software).");
+                issue ??= $"Soft volume {percent}%";
+            }
             if (ReadUInt(device, DisableSysFxKey) == 0)
+            {
                 notes.Add("Audio enhancements are on for this device.");
+                issue ??= "Enhancements";
+            }
             notes.Add("For bit-perfect output, use WASAPI exclusive mode in your player.");
-            return new(SignalMode.Shared, format, $"Shared · {string.Join(", ", players)}", notes);
+            return new(SignalMode.Shared, format, $"Shared · {string.Join(", ", players)}", notes)
+            {
+                Apps = players,
+                Issue = issue ?? (sampleRate is int hz ? $"Converts to {RateText(hz)}" : "Converts"),
+                Altered = issue is not null,
+                SampleRate = sampleRate
+            };
         }
 
         if (mayProbeExclusive && deviceFormat is not null && HeldExclusively(device, deviceFormat))
-            return new(SignalMode.Exclusive, null, "Exclusive · bit-perfect", ["A player has the DAC to itself in WASAPI exclusive mode. Windows' mixer and volume are bypassed."]);
+            return new(SignalMode.Exclusive, null, "Exclusive · bit-perfect",
+                ["A player has the DAC to itself in WASAPI exclusive mode. Windows' mixer and volume are bypassed."]);
 
-        return new(SignalMode.Idle, format, "Idle", []);
+        return new(SignalMode.Idle, format, "Idle", []) { SampleRate = sampleRate };
     }
 
     /// <summary>
@@ -190,7 +234,7 @@ internal static class SignalPath
 
     internal static string RateText(int hz) => hz % 1000 == 0
         ? $"{hz / 1000} kHz"
-        : $"{hz / 1000.0:0.#} kHz";
+        : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{hz / 1000.0:0.#} kHz");
 
     private static string ReadString(MMDevice device, PropertyKey key)
     {
