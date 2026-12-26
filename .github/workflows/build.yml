@@ -30,6 +30,13 @@ jobs:
           -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
           -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish
 
+      - name: Upload the app for testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: DAC-Control-Center-win-x64
+          path: publish/
+          retention-days: 14
+
       - name: Check installer version matches the project
         shell: pwsh
         run: |
