@@ -30,6 +30,36 @@ jobs:
           -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
           -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish
 
+      - name: Start the app (fails if the window can't open)
+        shell: pwsh
+        run: |
+          $log = "$env:LOCALAPPDATA\DAC Control Center\crash.log"
+          $exe = Get-ChildItem publish/*.exe | Select-Object -First 1
+          $app = Start-Process $exe.FullName -PassThru
+          Start-Sleep -Seconds 20
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$PWD\startup.png")
+          $app.Refresh()
+          $exited = $app.HasExited
+          $title = if ($exited) { '' } else { $app.MainWindowTitle }
+          if (-not $exited) { Stop-Process -Id $app.Id -Force }
+          if (Test-Path $log) { Get-Content $log; throw 'The app reported a startup error.' }
+          if ($exited) { throw "The app closed by itself, exit code $($app.ExitCode)." }
+          if (-not $title) { throw 'The app is running but no window opened.' }
+          Write-Host "Window opened: $title"
+
+      - name: Upload the startup screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-screenshot
+          path: startup.png
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Build the installer
         shell: pwsh
         run: |

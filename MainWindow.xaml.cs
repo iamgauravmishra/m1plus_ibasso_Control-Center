@@ -332,74 +332,60 @@ public partial class MainWindow : Window
 
     private void InitializeTrayIcon()
     {
-        var menu = new Forms.ContextMenuStrip { Renderer = new TrayMenuRenderer() };
-        menu.Items.Add("Open DAC Control Center", null, (_, _) => RestoreFromTray());
-        AddTrayVolume(menu, "iBasso DC07 Pro", VolumeSlider, () => _ = ToggleDc07MuteAsync(), () => IsDc07Muted);
-        AddTrayVolume(menu, "Shanling M1 Plus", ShanlingVolumeSlider, () => _ = ToggleShanlingMuteAsync(), () => _shanlingState?.Muted == true);
-        var profiles = new Forms.ToolStripMenuItem("Headphone profile");
-        menu.Opening += (_, _) =>
-        {
-            profiles.DropDownItems.Clear();
-            var saved = _settings.Dc07Profiles ?? [];
-            profiles.Enabled = _dc07Present && saved.Length > 0;
-            var current = CurrentMatchingProfile();
-            foreach (var profile in saved)
-            {
-                var item = new Forms.ToolStripMenuItem(profile.Name) { Checked = profile == current };
-                item.Click += async (_, _) => await ApplyProfileAsync(profile);
-                profiles.DropDownItems.Add(item);
-            }
-            if (saved.Length > 1)
-            {
-                profiles.DropDownItems.Add(new Forms.ToolStripSeparator());
-                profiles.DropDownItems.Add("Next profile", null, async (_, _) => await ApplyNextProfileAsync());
-            }
-        };
-        menu.Items.Add(profiles);
-        var target = new Forms.ToolStripMenuItem("Volume keys");
-        foreach (var choice in new[] { ("Automatic", "auto"), ("iBasso DC07 Pro", "dc07"), ("Shanling M1 Plus", "shanling"), ("Windows volume", "windows") })
-        {
-            var item = new Forms.ToolStripMenuItem(choice.Item1);
-            item.Click += (_, _) =>
-            {
-                _settings = _settings with { VolumeKeyTarget = choice.Item2 };
-                SaveSettings();
-            };
-            target.DropDownOpening += (_, _) => item.Checked = (_settings.VolumeKeyTarget ?? "auto") == choice.Item2;
-            target.DropDownItems.Add(item);
-        }
-        menu.Items.Add(target);
-        menu.Items.Add("Copy diagnostics", null, (_, _) => CopyDiagnostics());
-        menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => { _allowClose = true; Close(); });
         _trayIcon.Text = "DAC Control Center";
         _trayIcon.Icon = Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? Drawing.SystemIcons.Application;
-        _trayIcon.ContextMenuStrip = menu;
         _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
         // Windows does not pass mouse-wheel events to tray icons, so scroll-to-change-volume from the
         // Omarchy bar has no tray equivalent; middle-click to mute does work.
         _trayIcon.MouseUp += (_, e) =>
         {
             if (e.Button == Forms.MouseButtons.Middle) _ = ToggleMuteForTargetAsync();
+            else if (e.Button == Forms.MouseButtons.Right) NativeTrayMenu.Show(BuildTrayMenu());
         };
         _trayIcon.Visible = false;
     }
 
-    private static void AddTrayVolume(Forms.ContextMenuStrip menu, string name, Slider slider, Action toggleMute, Func<bool> isMuted)
+    /// <summary>The tray menu, built fresh each time so it shows current volumes and choices.</summary>
+    private List<TrayMenuItem> BuildTrayMenu()
     {
-        var item = new Forms.ToolStripMenuItem();
-        item.DropDownItems.Add("Volume up", null, (_, _) => AdjustVolume(slider, 1));
-        item.DropDownItems.Add("Volume down", null, (_, _) => AdjustVolume(slider, -1));
-        var mute = new Forms.ToolStripMenuItem("Mute", null, (_, _) => toggleMute());
-        item.DropDownItems.Add(mute);
-        menu.Opening += (_, _) =>
+        var saved = _settings.Dc07Profiles ?? [];
+        var current = CurrentMatchingProfile();
+        var profiles = saved.Select(p => new TrayMenuItem(p.Name, () => _ = ApplyProfileAsync(p), Checked: p == current)).ToList();
+        if (saved.Length > 1)
         {
-            mute.Text = isMuted() ? "Unmute" : "Mute";
-            item.Enabled = slider.IsEnabled;
-            item.Text = slider.IsEnabled ? $"{name} · {(int)slider.Value}/{(int)slider.Maximum}" : $"{name} · Unavailable";
-        };
-        menu.Items.Add(item);
+            profiles.Add(TrayMenuItem.Separator);
+            profiles.Add(new TrayMenuItem("Next profile", () => _ = ApplyNextProfileAsync()));
+        }
+        string keyTarget = _settings.VolumeKeyTarget ?? "auto";
+        var targets = new[] { ("Automatic", "auto"), ("iBasso DC07 Pro", "dc07"), ("Shanling M1 Plus", "shanling"), ("Windows volume", "windows") }
+            .Select(choice => new TrayMenuItem(choice.Item1, () =>
+            {
+                _settings = _settings with { VolumeKeyTarget = choice.Item2 };
+                SaveSettings();
+            }, Checked: keyTarget == choice.Item2))
+            .ToList();
+        return
+        [
+            new("Open DAC Control Center", RestoreFromTray),
+            TrayVolume("iBasso DC07 Pro", VolumeSlider, () => _ = ToggleDc07MuteAsync(), IsDc07Muted),
+            TrayVolume("Shanling M1 Plus", ShanlingVolumeSlider, () => _ = ToggleShanlingMuteAsync(), _shanlingState?.Muted == true),
+            new("Headphone profile", Enabled: _dc07Present && saved.Length > 0, Children: profiles),
+            new("Volume keys", Children: targets),
+            new("Copy diagnostics", CopyDiagnostics),
+            TrayMenuItem.Separator,
+            new("Exit", () => { _allowClose = true; Close(); })
+        ];
     }
+
+    private static TrayMenuItem TrayVolume(string name, Slider slider, Action toggleMute, bool muted) =>
+        new(slider.IsEnabled ? $"{name} · {(int)slider.Value}/{(int)slider.Maximum}" : $"{name} · Unavailable",
+            Enabled: slider.IsEnabled,
+            Children:
+            [
+                new("Volume up", () => AdjustVolume(slider, 1)),
+                new("Volume down", () => AdjustVolume(slider, -1)),
+                new(muted ? "Unmute" : "Mute", toggleMute)
+            ]);
 
     private void CopyDiagnostics()
     {
