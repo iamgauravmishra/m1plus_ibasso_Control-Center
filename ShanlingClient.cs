@@ -35,8 +35,8 @@ internal sealed record ShanlingState(
 internal static class ShanlingClient
 {
     private const uint LoginReq = 257, LoginResp = 258, LogoutReq = 259;
-    private const uint GetModeReq = 769, GetModeResp = 770, SetModeReq = 771, SetModeResp = 772;
-    private const uint GetVolumeReq = 774, GetVolumeResp = 775, SetVolumeReq = 776, SetVolumeResp = 777;
+    private const uint GetModeReq = 769, GetModeResp = 770, SetModeReq = 771;
+    private const uint GetVolumeReq = 774, GetVolumeResp = 775, SetVolumeReq = 776;
     private const uint GetInfoReq = 779, GetInfoResp = 780;
     private const uint PlayControlReq = 787, SeekReq = 790, PlayUrlReq = 792;
     private const uint GetAllSongReq = 513, GetAllSongResp = 514;
@@ -113,7 +113,7 @@ internal static class ShanlingClient
                 var current = _activeSession!.ReadVolumeState();
                 if (current.LineOut) throw new InvalidOperationException("M1 Plus is in Line Out mode; its player volume is fixed.");
                 byte[] nested = ProtoInt(1, current.Max).Concat(ProtoInt(2, current.Volume)).Concat(ProtoInt(3, muted ? 1 : 0)).ToArray();
-                _activeSession.Request(SetVolumeReq, ProtoBytes(1, nested), SetVolumeResp);
+                _activeSession.Post(SetVolumeReq, ProtoBytes(1, nested));
                 _cachedVolume = current with { Muted = muted };
                 return ToUiState(_cachedVolume);
             }
@@ -131,7 +131,7 @@ internal static class ShanlingClient
         if (mode is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(mode));
         return WithActiveSession(host, session =>
         {
-            session.Request(SetModeReq, ProtoInt(1, mode), SetModeResp);
+            session.Post(SetModeReq, ProtoInt(1, mode));
             _cachedPlayback = (_cachedPlayback ?? session.ReadState()) with { PlayMode = mode };
         });
     }
@@ -174,13 +174,12 @@ internal static class ShanlingClient
             try
             {
                 // Volume max/mute state is cached from initial connect. During slider
-                // movement send only SetVolume and consume its acknowledgement: no
-                // extra GetVolume round trips, which makes continuous adjustment faster.
+                // movement send only SetVolume, without waiting for an answer (see Post).
                 var current = _cachedVolume ?? _activeSession!.ReadVolumeState();
                 if (current.LineOut) throw new InvalidOperationException("M1 Plus is in Line Out mode; its player volume is fixed.");
                 value = Math.Clamp(value, 0, current.Max);
                 byte[] nested = ProtoInt(1, current.Max).Concat(ProtoInt(2, value)).Concat(ProtoInt(3, current.Muted ? 1 : 0)).ToArray();
-                _activeSession!.Request(SetVolumeReq, ProtoBytes(1, nested), SetVolumeResp);
+                _activeSession!.Post(SetVolumeReq, ProtoBytes(1, nested));
                 _cachedVolume = current with { Volume = value };
                 return ToUiState(_cachedVolume!);
             }
@@ -379,6 +378,17 @@ internal static class ShanlingClient
             finally { _client.ReceiveTimeout = saved; }
         }
 
+        /// <summary>
+        /// Send a command without waiting for its answer. The M1 Plus may not acknowledge a
+        /// volume or play mode change, and waiting for that would time out and drop a working session.
+        /// </summary>
+        public void Post(uint command, byte[] payload)
+        {
+            // Read what already arrived first: it notices when another app took the session over.
+            while (_client.Available >= 12) ReadFrame();
+            Send(command, payload);
+        }
+
         public void Send(uint command, byte[] payload, int? fixedSequence = null, byte priority = 64)
         {
             int seq = fixedSequence ?? _sequence++;
@@ -397,16 +407,22 @@ internal static class ShanlingClient
             var deadline = DateTime.UtcNow + timeout;
             while (DateTime.UtcNow < deadline)
             {
-                byte[] header = ReadExact(12);
-                uint command = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(4, 4));
-                uint length = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(8, 4));
-                if (length > 16 * 1024 * 1024) throw new InvalidDataException($"Invalid SyncLink frame length: {length}");
-                byte[] payload = ReadExact((int)length);
+                var (command, payload) = ReadFrame();
                 if (command == expected) return payload;
-                if (command == 260) throw new SyncLinkEndedException();
                 // Unsolicited notifications are ignored here; the next refresh obtains current state.
             }
             throw new TimeoutException($"M1 Plus did not return SyncLink command {expected}.");
+        }
+
+        private (uint Command, byte[] Payload) ReadFrame()
+        {
+            byte[] header = ReadExact(12);
+            uint command = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(4, 4));
+            uint length = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(8, 4));
+            if (length > 16 * 1024 * 1024) throw new InvalidDataException($"Invalid SyncLink frame length: {length}");
+            byte[] payload = ReadExact((int)length);
+            if (command == 260) throw new SyncLinkEndedException();
+            return (command, payload);
         }
 
         private byte[] ReadExact(int length)
