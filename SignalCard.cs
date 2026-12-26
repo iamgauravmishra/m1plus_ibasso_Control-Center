@@ -17,7 +17,7 @@ namespace DC07Pro.Wpf;
 /// change, with the reason under the middle node. Pulses flow along it while music plays,
 /// faster at higher sample rates. Idle shows the same card dimmed, so the layout doesn't jump.
 /// </summary>
-internal sealed class SignalCard : Border
+public sealed class SignalCard : Border
 {
     private readonly TextBlock _rate = new() { FontSize = 22, FontWeight = FontWeights.SemiBold };
     private readonly TextBlock _depth = new() { FontSize = 12 };
@@ -95,7 +95,7 @@ internal sealed class SignalCard : Border
 
     /// <param name="playingApp">The app the Windows media session says is playing, named on the
     /// path in exclusive mode, where Windows doesn't say which app holds the DAC.</param>
-    public void Show(SignalReport? report, string? playingApp)
+    internal void Show(SignalReport? report, string? playingApp)
     {
         if (report is null)
         {

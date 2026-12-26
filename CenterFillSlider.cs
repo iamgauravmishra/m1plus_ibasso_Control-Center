@@ -8,7 +8,7 @@ namespace DC07Pro.Wpf;
 /// channel balance: empty at center, growing left towards L10 or right towards R10.
 /// Uses the "CenterFillSlider" template, which has a PART_CenterFill border over the track.
 /// </summary>
-internal sealed class CenterFillSlider : Slider
+public sealed class CenterFillSlider : Slider
 {
     public static readonly DependencyProperty CenterProperty = DependencyProperty.Register(
         nameof(Center), typeof(double), typeof(CenterFillSlider),
